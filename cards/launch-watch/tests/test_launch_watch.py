@@ -485,6 +485,59 @@ class GetLaunchesTests(CacheTestCase):
         self.assertNotEqual(source.updated_label(), "")
 
 
+class CliTests(CacheTestCase):
+    """The command line end to end, against a seeded cache (offline, so no network is possible)."""
+
+    def seed(self):
+        rows = [make_launch(minutes_from_now=-m, id=f"past-{m}") for m in (600, 300, 100)]
+        rows += [make_launch(minutes_from_now=m, id=f"next-{m}") for m in (60, 120)]
+        source.write_cache(rows)
+
+    def run_json(self, *argv):
+        import contextlib
+        import io
+
+        from launch_watch import cli
+
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = cli.main(["--json", "--offline", *argv])
+        self.assertEqual(code, 0)
+        return json.loads(out.getvalue())
+
+    def test_limit_reaches_the_selection_and_rows_run_oldest_first(self):
+        self.seed()
+        ids = [row["id"] for row in self.run_json("--limit", "1")["launches"]]
+        self.assertEqual(ids, ["past-100", "next-60", "next-120"])
+        ids = [row["id"] for row in self.run_json("--limit", "2")["launches"]]
+        self.assertEqual(ids, ["past-300", "past-100", "next-60", "next-120"])
+
+    def test_payload_has_what_the_card_reads(self):
+        self.seed()
+        data = self.run_json()
+        self.assertEqual(data["timezone"], "Europe/Oslo")
+        self.assertFalse(data["stale"])
+        self.assertIsNone(data["error"])
+        self.assertRegex(data["updated"], r"^\d\d:\d\d$")
+
+    def test_offline_without_a_cache_reports_instead_of_crashing(self):
+        data = self.run_json()
+        self.assertEqual(data["launches"], [])
+        self.assertIn("Offline", data["error"])
+
+    def test_piped_output_prints_the_dashboard_once(self):
+        import contextlib
+        import io
+
+        from launch_watch import cli
+
+        self.seed()
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(cli.main(["--offline", "--limit", "1"]), 0)
+        self.assertIn("NROL-132", plain(out.getvalue()))
+
+
 class RenderTests(unittest.TestCase):
     def setUp(self):
         self.launches = [
