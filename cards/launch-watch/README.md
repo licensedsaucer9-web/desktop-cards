@@ -40,19 +40,15 @@ count down, and that difference is what separates the two blocks. The right-hand
 column is left-aligned as a whole, so the `T-` prefixes and the outcome words
 all start at one shared x.
 
-## Underlay
+## Card
 
-`underlay/shell.qml` is a Quickshell `PanelWindow` on `WlrLayer.Bottom`, with
-`ExclusionMode.Ignore` and no keyboard focus, mirroring the `ai-usage` underlay.
-It is anchored to the bottom-right corner and stacks directly above the `ai-usage` card: it reads that
-card's real top edge from `hyprctl layers` every 2 seconds, so it follows the card as it grows or shrinks
-(fallback `bottomClearance`, 262px, when ai-usage is not running).
-
-Peeking raises the layer to `Overlay` and darkens the card.
+`LaunchWatchCard.qml` is one card of the desktop-cards stack (see the repository README): it uses the shared
+`CardFrame` (header, body, `updated` line bottom right) and runs `python3 -m launch_watch --json --limit 3` every 30
+seconds. Placement, peek and theming belong to the stack, not to this card.
 
 ### Row layout
 
-One line per launch, no header, three most recent first then upcoming within
+One line per launch, three most recent first then upcoming within
 14 days:
 
 ```
@@ -88,32 +84,8 @@ One line per launch, no header, three most recent first then upcoming within
 
 ## Wiring
 
-Autostart (`~/.config/hypr/autostart.lua`):
-
-```lua
-o.launch_on_start("quickshell -d -n -p /home/joakim/src/launch-watch/underlay/shell.qml")
-```
-
-Hold-binding (`~/.config/hypr/bindings.lua`). `SUPER+U` peeks both desktop
-underlays together, so the two panels read as one stack. The calls are chained
-with `;` rather than `&&` so a stopped instance cannot block the other one:
-
-```lua
-o.bind_hold(
-  "SUPER + U",
-  "Peek desktop underlays",
-  "qs -p /home/joakim/src/ai-usage/underlay ipc call underlay peek; qs -p /home/joakim/src/launch-watch/underlay ipc call launchwatch peek",
-  "Hide desktop underlays",
-  "qs -p /home/joakim/src/ai-usage/underlay ipc call underlay unpeek; qs -p /home/joakim/src/launch-watch/underlay ipc call launchwatch unpeek"
-)
-```
-
-The IPC target is `launchwatch` (the `ai-usage` underlay already owns `underlay`),
-which also makes either panel independently addressable from a script or a
-separate binding if you ever want one alone.
-
-The shell script at `~/.local/bin/launch-watch` puts `~/src/launch-watch` on
-`PYTHONPATH` and runs `python3 -m launch_watch`, the same way `ai-usage` does.
+The stack is started and peeked by `desktop-cards` (see its README). The shell script at `~/.local/bin/launch-watch`
+puts `~/src/desktop-cards/cards/launch-watch` on `PYTHONPATH` and runs `python3 -m launch_watch`.
 
 ## Tests
 
@@ -122,7 +94,8 @@ throughout, so the suite runs offline and never spends a Launch Library
 request:
 
 ```bash
-python3 -m unittest discover -s tests -v
+./test.sh                      # from the desktop-cards root: every card's tests and qmllint
+(cd cards/launch-watch && PYTHONPATH=. python3 -m unittest discover -s tests -v)   # just this card
 ```
 
 It covers the countdown format and its width cap, outcome derivation, Oslo

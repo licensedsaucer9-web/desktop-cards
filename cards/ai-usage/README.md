@@ -21,23 +21,14 @@ ai-usage --offline        # Local files & cache only
 ai-usage --providers claude,grok
 ```
 
-## Omarchy Quarter-Screen Semi-Transparent Underlay (Stretch Goal)
+## Card
 
-Launch a borderless `foot` terminal in `--hud` mode:
+`AiUsageCard.qml` is the bottom card of the [desktop-cards](../../README.md) stack: shared `CardFrame`, runs
+`python3 -m ai_usage --json` every minute. Placement, peek and theming belong to the stack.
+
+## Tests
 
 ```bash
-foot --app-id=ai-usage-hud -o main.pad="12x12" -e ai-usage --hud --interval 60
-```
-
-Add these Hyprland window rules to `~/.config/hypr/windowrules.conf` (or `hyprland.conf`) to pin it to the bottom-right quarter as a semi-transparent underlay:
-
-```ini
-windowrulev2 = float, class:^(ai-usage-hud)$
-windowrulev2 = size 26% 28%, class:^(ai-usage-hud)$
-windowrulev2 = move 73% 70%, class:^(ai-usage-hud)$
-windowrulev2 = opacity 0.78 0.78, class:^(ai-usage-hud)$
-windowrulev2 = noborder, class:^(ai-usage-hud)$
-windowrulev2 = noshadow, class:^(ai-usage-hud)$
-windowrulev2 = nofocus, class:^(ai-usage-hud)$
-windowrulev2 = pin, class:^(ai-usage-hud)$
+./test.sh                      # from the desktop-cards root: every card's tests and qmllint
+(cd cards/ai-usage && PYTHONPATH=. python3 -m unittest discover -s tests -v)
 ```

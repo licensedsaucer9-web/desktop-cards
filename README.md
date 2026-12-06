@@ -1,0 +1,62 @@
+# desktop-cards
+
+Small status cards for the Omarchy (Hyprland + Quickshell) desktop, all in **one** Quickshell surface at the bottom
+right, below your windows. Hold SUPER+U to peek: the stack rises above the windows and turns opaque.
+
+| Card | Shows | Data |
+| --- | --- | --- |
+| `cards/tuitype` | current book, progress, last speed, sync state | `tuitype status --json` (the [tuitype](https://github.com/licensedsaucer9-web/tuitype) repo; SUPER+SHIFT+U brings its typing window forward) |
+| `cards/launch-watch` | upcoming rocket launches, Oslo time | `python3 -m launch_watch --json` (Launch Library 2, cached) |
+| `cards/ai-usage` | remaining plan quota per AI provider (Claude, Codex, Grok, AGY, Freebuff) | `python3 -m ai_usage --json` |
+
+## One stack, no hardcoded spacing
+
+`shell.qml` puts every card in a single `ColumnLayout` inside one layer-shell window. Each card is a `CardFrame`
+whose height comes from its content, so the cards stack by what they contain: a card that grows pushes the others
+up, a card that is hidden (`visible: false`) closes the gap, nothing can overlap and no offsets are tuned by hand.
+The shared measurements (width, margins, gap, padding, fonts) and the palette (read from the Omarchy theme) live in
+`common/Theme.qml`, so a card cannot drift from the others.
+
+```
+shell.qml            the stack: tuitype, launch-watch, ai-usage; IPC target "cards" (peek / unpeek / toggle)
+common/              Theme.qml (palette + measurements), CardFrame.qml (frame, header, "updated" line bottom
+                     right), JsonSource.qml (runs a command that prints JSON, on a timer), qml_contract.py
+cards/<name>/        <Name>Card.qml, the producer (Python package) if the card has one, tests/
+test.sh              every card's tests the same way, then qmllint
+```
+
+## Adding a card
+
+1. `cards/<name>/<Name>Card.qml`: a `CardFrame` with `title`, optional `hint`, `updated`, and a `JsonSource` for the
+   data; content goes inside the frame.
+2. A producer that prints JSON (`--json`), with unit tests in `cards/<name>/tests/`.
+3. A `tests/test_contract.py` that runs `qml_contract.qml_reads(...)` against the producer's real output (copy one
+   of the existing ones): the QML may only read fields the JSON has.
+4. Add the card to `shell.qml` (`import "cards/<name>"` and one line in the `ColumnLayout`).
+
+## Running
+
+```
+quickshell -d -n -p ~/src/desktop-cards/shell.qml           # start (autostart.lua does this at login)
+qs -p ~/src/desktop-cards ipc call cards peek               # unpeek / toggle likewise (SUPER+U is bound to peek/unpeek)
+qs -p ~/src/desktop-cards kill                              # stop (never pkill -f)
+```
+
+Hyprland wiring (`~/.config/hypr`): `autostart.lua` runs the `quickshell` line above; `bindings.lua` binds SUPER+U
+(`o.bind_hold`) to the `peek` and `unpeek` calls. The CLIs `~/.local/bin/ai-usage` and `launch-watch` put
+`cards/<name>` on `PYTHONPATH`.
+
+## Tests
+
+```
+./test.sh
+```
+
+Per card: the producer's unit tests (network and the desktop are never touched) and a contract test that the card's
+QML only reads fields its producer prints. Then `qmllint` over all QML (syntax and binding errors; the style checks
+that flag every Quickshell type are off). The tuitype contract test needs the tuitype repo (`TUITYPE_REPO`, default
+`~/src/tuitype`) and is skipped without it. The QML itself cannot be rendered in a test: check a change live with a
+peek and a screenshot.
+
+The layout is live-reloaded by Quickshell when a file changes, so avoid switching branches in the checkout the
+desktop runs from; work in a `git worktree` instead.
