@@ -10,16 +10,29 @@ import "cards/ai-usage"
 
 // All desktop cards in ONE layer-shell surface at the bottom right, below the windows: a single ColumnLayout, so the
 // cards stack by their own content height and can never overlap or leave gaps. Top to bottom:
-// tuitype, launch-watch, ai-usage. SUPER+U peeks (raises the stack above the windows):
-//   qs -p <this directory> ipc call cards peek|unpeek|toggle
+// tuitype, launch-watch, ai-usage. SUPER+U peeks (raises the stack above the windows); a double-tap hides or shows it:
+//   qs -p <this directory> ipc call cards peek|unpeek|toggle|hide|show
 ShellRoot {
     id: root
+
+    property double lastPeekAt: 0
 
     IpcHandler {
         target: "cards"
 
+        // SUPER+U calls peek on press and unpeek on release. A second press within Theme.doubleTapMs of the
+        // previous one is a double-tap: it hides the stack, or shows it again if it was hidden. While hidden a
+        // single press does nothing (it would only flash the stack on the way to the double-tap).
         function peek(): void {
-            Theme.peeking = true
+            var now = Date.now()
+            var doubleTap = now - root.lastPeekAt < Theme.doubleTapMs
+            root.lastPeekAt = doubleTap ? 0 : now
+            if (doubleTap) {
+                Theme.hidden = !Theme.hidden
+                Theme.peeking = false
+            } else if (!Theme.hidden) {
+                Theme.peeking = true
+            }
         }
 
         function unpeek(): void {
@@ -27,7 +40,16 @@ ShellRoot {
         }
 
         function toggle(): void {
-            Theme.peeking = !Theme.peeking
+            if (!Theme.hidden) Theme.peeking = !Theme.peeking
+        }
+
+        function hide(): void {
+            Theme.hidden = true
+            Theme.peeking = false
+        }
+
+        function show(): void {
+            Theme.hidden = false
         }
     }
 
@@ -43,6 +65,7 @@ ShellRoot {
         implicitWidth: Theme.width
         implicitHeight: stack.implicitHeight
         color: "transparent"
+        visible: !Theme.hidden
 
         WlrLayershell.namespace: "desktop-cards"
         WlrLayershell.layer: Theme.peeking ? WlrLayer.Overlay : WlrLayer.Bottom

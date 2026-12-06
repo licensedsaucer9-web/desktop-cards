@@ -13,6 +13,10 @@ Singleton {
     // Peek: the stack moves above the windows and the cards turn opaque. Set by shell.qml.
     property bool peeking: false
 
+    // Hidden: the stack is not shown at all (SUPER+U double-tap). Data keeps refreshing, so unhiding is instant.
+    property bool hidden: false
+    readonly property int doubleTapMs: 350  // two peeks closer than this count as a double-tap
+
     // Shared measurements (cards must not invent their own, or the stack no longer looks like one).
     readonly property int width: 440
     readonly property int margin: 24      // distance of the stack from the screen edge

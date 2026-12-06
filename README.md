@@ -1,7 +1,9 @@
 # desktop-cards
 
 Small status cards for the Omarchy (Hyprland + Quickshell) desktop, all in **one** Quickshell surface at the bottom
-right, below your windows. Hold SUPER+U to peek: the stack rises above the windows and turns opaque.
+right, below your windows. Hold SUPER+U to peek: the stack rises above the windows and turns opaque. Double-tap
+SUPER+U to hide the stack, and again to show it (it keeps running and refreshing while hidden; the state is not kept
+across a restart).
 
 | Card | Shows | Data |
 | --- | --- | --- |
@@ -38,7 +40,8 @@ test.sh              every card's tests the same way, then qmllint
 
 ```
 quickshell -d -n -p ~/src/desktop-cards/shell.qml           # start (autostart.lua does this at login)
-qs -p ~/src/desktop-cards ipc call cards peek               # unpeek / toggle likewise (SUPER+U is bound to peek/unpeek)
+qs -p ~/src/desktop-cards ipc call cards peek               # unpeek / toggle / hide / show likewise (SUPER+U is bound to peek/unpeek;
+                                                            # a double-tap is two peeks within 350 ms)
 qs -p ~/src/desktop-cards kill                              # stop (never pkill -f)
 ```
 
