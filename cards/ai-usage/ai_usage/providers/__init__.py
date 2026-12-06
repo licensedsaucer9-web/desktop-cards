@@ -70,7 +70,7 @@ def fetch_all(
 
     merged = dict(cached)
     for name, res in results.items():
-        if not res.error:
+        if not res.error and not res.stale:  # a stale fallback is a copy of what is already saved
             merged[name] = res
     save_cache(merged)
 
