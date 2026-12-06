@@ -1,0 +1,9 @@
+[project]
+name = "ai-usage"
+version = "0.1.0"
+description = "CLI/TUI monitor for remaining plan usage and reset times across AI coding providers"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.scripts]
+ai-usage = "ai_usage.cli:main"

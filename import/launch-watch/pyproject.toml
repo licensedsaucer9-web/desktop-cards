@@ -1,0 +1,9 @@
+[project]
+name = "launch-watch"
+version = "0.1.0"
+description = "CLI/TUI monitor for upcoming rocket launches in Oslo time"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.scripts]
+launch-watch = "launch_watch.cli:main"

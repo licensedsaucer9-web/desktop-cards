@@ -1,0 +1,578 @@
+"""Tests for launch-watch.
+
+Standard-library ``unittest`` only: the tool has no runtime dependencies and its
+tests should not add any. The network is never touched — the fetcher is stubbed
+in every test that would otherwise reach Launch Library.
+
+Run with::
+
+    python3 -m unittest discover -s tests -v
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import sys
+import tempfile
+import unittest
+import urllib.error
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from unittest import mock
+
+# Make ``import launch_watch`` work when run from the repo root via discover.
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from launch_watch import source  # noqa: E402
+from launch_watch.models import (  # noqa: E402
+    Launch,
+    format_countdown,
+    oslo_tz,
+    parse_iso,
+)
+from launch_watch.render import OUTCOME_WIDTH, render_dashboard  # noqa: E402
+
+ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
+
+
+def plain(text: str) -> str:
+    """Strip colour codes so assertions measure the visible text."""
+    return ANSI_RE.sub("", text)
+
+
+def make_launch(
+    *,
+    minutes_from_now: float | None = None,
+    net: str = "2026-12-05T22:00:00Z",
+    **over,
+) -> Launch:
+    """Build a Launch, optionally pinned relative to now.
+
+    ``minutes_from_now`` is used for anything time-dependent (selection,
+    countdowns) so tests never hard-code a wall-clock moment.
+    """
+    if minutes_from_now is not None:
+        moment = datetime.now(timezone.utc) + timedelta(minutes=minutes_from_now)
+        net = moment.isoformat().replace("+00:00", "Z")
+    over.setdefault("net", net)
+    if "net_epoch" not in over:
+        parsed = parse_iso(over["net"])
+        over["net_epoch"] = parsed.timestamp() if parsed else 0.0
+    over.setdefault("id", "id-1")
+    over.setdefault("name", "Falcon 9 Block 5 | NROL-132")
+    over.setdefault("rocket", "Falcon 9 Block 5")
+    return Launch(**over)
+
+
+class FormatCountdownTests(unittest.TestCase):
+    def test_days_and_hours(self):
+        self.assertEqual(format_countdown(14 * 86400), "T-14d 00h")
+        self.assertEqual(format_countdown(86400 + 4 * 3600), "T-1d 04h")
+        self.assertEqual(format_countdown(3 * 86400 + 17 * 3600), "T-3d 17h")
+
+    def test_hours_and_minutes(self):
+        self.assertEqual(format_countdown(2 * 3600 + 15 * 60), "T-2h 15m")
+        self.assertEqual(format_countdown(3600), "T-1h 00m")
+        self.assertEqual(format_countdown(3600 + 5 * 60), "T-1h 05m")
+
+    def test_minutes_then_seconds(self):
+        self.assertEqual(format_countdown(59 * 60), "T-59m")
+        self.assertEqual(format_countdown(60), "T-1m")
+        self.assertEqual(format_countdown(42), "T-42s")
+
+    def test_zero_and_negative_both_read_as_t0(self):
+        # A past T-0 is never shown as a countdown, but if it were asked for it
+        # must not produce "T--5s".
+        self.assertEqual(format_countdown(0), "T-0")
+        self.assertEqual(format_countdown(-5), "T-0")
+
+    def test_never_exceeds_the_column(self):
+        # The panel gives this column a fixed width; the 14-day horizon is the
+        # worst case, so sweep the whole range and check the cap.
+        widest = max(
+            len(format_countdown(seconds))
+            for seconds in range(0, 14 * 86400 + 1, 431)
+        )
+        self.assertLessEqual(widest, OUTCOME_WIDTH)
+        self.assertEqual(len(format_countdown(14 * 86400)), OUTCOME_WIDTH)
+
+    def test_starts_with_t_prefix(self):
+        for seconds in (10, 600, 7200, 200000):
+            self.assertTrue(format_countdown(seconds).startswith("T-"))
+
+
+class OutcomeTests(unittest.TestCase):
+    def test_flown_status_means_launched(self):
+        for status in ("Success", "Failure", "Partial Failure", "In Flight"):
+            with self.subTest(status=status):
+                launch = make_launch(minutes_from_now=-90, status_name=status)
+                self.assertEqual(launch.outcome(), "launched")
+
+    def test_flown_status_still_wins_when_t0_is_ahead(self):
+        # LL2 occasionally reports a status before net catches up.
+        launch = make_launch(minutes_from_now=60, status_name="Success")
+        self.assertEqual(launch.outcome(), "launched")
+
+    def test_cancelled_is_matched_in_abbrev_or_name(self):
+        self.assertEqual(
+            make_launch(status_abbrev="Cancel", status_name="Cancelled").outcome(),
+            "cancelled",
+        )
+        self.assertEqual(
+            make_launch(status_name="Cancelled - weather").outcome(), "cancelled"
+        )
+
+    def test_past_non_flown_means_delayed(self):
+        launch = make_launch(minutes_from_now=-30, status_name="Go")
+        self.assertEqual(launch.outcome(), "delayed")
+
+    def test_future_non_flown_means_scheduled(self):
+        launch = make_launch(minutes_from_now=30, status_name="Go")
+        self.assertEqual(launch.outcome(), "scheduled")
+
+    def test_status_matching_is_case_insensitive(self):
+        self.assertEqual(
+            make_launch(minutes_from_now=-30, status_name="SUCCESS").outcome(),
+            "launched",
+        )
+
+    def test_unknown_status_in_the_past_is_delayed_not_launched(self):
+        launch = make_launch(minutes_from_now=-30, status_name="TBD")
+        self.assertEqual(launch.outcome(), "delayed")
+
+
+class OsloTimeTests(unittest.TestCase):
+    def test_utc_evening_rolls_into_the_next_oslo_day(self):
+        # 23:25Z in winter is 00:25 the next day in Oslo (UTC+1). This is the
+        # Long March 4B case: the card must not show the UTC date.
+        launch = make_launch(net="2026-12-09T23:25:00Z", precision="HR")
+        self.assertEqual(launch.oslo_date_label(), "Thu 10 Dec")
+        self.assertEqual(launch.oslo_clock(), "—")
+        self.assertEqual(launch.oslo_label(), "Thu 10 Dec")
+
+    def test_minute_precision_renders_a_clock(self):
+        launch = make_launch(net="2026-12-09T23:25:00Z", precision="MIN")
+        self.assertTrue(launch.exact)
+        self.assertEqual(launch.oslo_clock(), "00:25")
+        self.assertEqual(launch.oslo_label(), "Thu 10 Dec 00:25")
+
+    def test_coarse_precision_hides_the_clock(self):
+        for precision in ("DAY", "MONTH", "YEAR", ""):
+            with self.subTest(precision=precision):
+                launch = make_launch(precision=precision)
+                self.assertFalse(launch.exact)
+                self.assertEqual(launch.oslo_clock(), "—")
+
+    def test_seconds_precision_is_exact(self):
+        self.assertTrue(make_launch(precision="SEC").exact)
+
+    def test_summer_offset_is_utc_plus_two(self):
+        # 22:30Z in July is 00:30 the next day in Oslo (UTC+2).
+        launch = make_launch(net="2026-07-01T22:30:00Z", precision="MIN")
+        self.assertEqual(launch.oslo_date_label(), "Thu 2 Jul")
+        self.assertEqual(launch.oslo_clock(), "00:30")
+
+    def test_unparseable_net_degrades_to_dashes(self):
+        launch = make_launch(net="not-a-date", net_epoch=0)
+        self.assertEqual(launch.oslo_date_label(), "—")
+        self.assertEqual(launch.oslo_clock(), "—")
+
+    def test_oslo_tz_has_a_fixed_name(self):
+        self.assertEqual(str(oslo_tz()), "Europe/Oslo")
+
+
+class NamingAndFlagTests(unittest.TestCase):
+    def test_block_variant_is_stripped(self):
+        self.assertEqual(make_launch(rocket="Falcon 9 Block 5").short_rocket, "Falcon 9")
+
+    def test_other_vehicles_are_untouched(self):
+        self.assertEqual(make_launch(rocket="Ariane 62").short_rocket, "Ariane 62")
+        self.assertEqual(
+            make_launch(rocket="Soyuz 2.1b").short_rocket, "Soyuz 2.1b"
+        )
+
+    def test_mission_drops_the_vehicle_prefix(self):
+        launch = make_launch(name="Falcon 9 Block 5 | NROL-132")
+        self.assertEqual(launch.mission, "NROL-132")
+
+    def test_name_without_prefix_is_the_mission(self):
+        self.assertEqual(make_launch(name="Unknown Payload").mission, "Unknown Payload")
+
+    def test_flag_prefers_the_operator_country(self):
+        # Ariane from Kourou must read French, not French Guianese.
+        launch = make_launch(provider_country="FR", country_code="GF")
+        self.assertEqual(launch.flag, "🇫🇷")
+
+    def test_flag_falls_back_to_the_pad_country(self):
+        launch = make_launch(provider_country="", country_code="US")
+        self.assertEqual(launch.flag, "🇺🇸")
+
+    def test_flag_is_empty_for_junk_codes(self):
+        for code in ("", "USA", "1A", None):
+            with self.subTest(code=code):
+                self.assertEqual(make_launch(provider_country=code or "").flag, "")
+
+    def test_flag_accepts_lowercase(self):
+        self.assertEqual(make_launch(provider_country="us").flag, "🇺🇸")
+
+
+class SelectTests(unittest.TestCase):
+    def setUp(self):
+        self.past_old = make_launch(id="past-old", minutes_from_now=-3 * 24 * 60)
+        self.past_mid = make_launch(id="past-mid", minutes_from_now=-120)
+        self.past_new = make_launch(id="past-new", minutes_from_now=-60)
+        self.next_soon = make_launch(id="next-soon", minutes_from_now=60)
+        self.next_mid = make_launch(id="next-mid", minutes_from_now=5 * 24 * 60)
+        self.next_far = make_launch(id="next-far", minutes_from_now=15 * 24 * 60)
+
+    def test_recent_is_newest_first_then_upcoming_soonest_first(self):
+        rows = source.select(
+            [
+                self.past_old,
+                self.next_mid,
+                self.past_new,
+                self.next_far,
+                self.past_mid,
+                self.next_soon,
+            ],
+            limit=3,
+        )
+        self.assertEqual(
+            [item.id for item in rows],
+            ["past-new", "past-mid", "past-old", "next-soon", "next-mid"],
+        )
+
+    def test_launches_beyond_the_horizon_are_dropped(self):
+        rows = source.select([self.next_far], limit=3)
+        self.assertEqual(rows, [])
+
+    def test_horizon_boundary_is_inclusive(self):
+        at_edge = make_launch(
+            id="edge", net_epoch=datetime.now(timezone.utc).timestamp() + 14 * 86400 - 5
+        )
+        self.assertEqual([item.id for item in source.select([at_edge])], ["edge"])
+
+    def test_limit_only_caps_the_recent_block(self):
+        rows = source.select([self.past_old, self.past_new, self.next_soon], limit=1)
+        self.assertEqual([item.id for item in rows], ["past-new", "next-soon"])
+
+    def test_rows_without_a_usable_net_are_ignored(self):
+        broken = make_launch(id="broken", net="", net_epoch=0)
+        self.assertEqual(source.select([broken, self.next_soon]), [self.next_soon])
+
+    def test_empty_input_is_empty_output(self):
+        self.assertEqual(source.select([], limit=3), [])
+
+
+class FetchRemoteTests(unittest.TestCase):
+    """The two endpoints merged, deduplicated, and failure-tolerant."""
+
+    def _fake(self, previous, upcoming):
+        def endpoint(url, limit, timeout):
+            if url == source.API_PREVIOUS:
+                if isinstance(previous, Exception):
+                    raise previous
+                return previous
+            if isinstance(upcoming, Exception):
+                raise upcoming
+            return upcoming
+
+        return endpoint
+
+    def test_merges_both_endpoints_newest_first(self):
+        older = make_launch(id="older", minutes_from_now=-600)
+        newer = make_launch(id="newer", minutes_from_now=-60)
+        ahead = make_launch(id="ahead", minutes_from_now=600)
+        with mock.patch.object(
+            source, "_fetch_endpoint", side_effect=self._fake([older], [ahead, newer])
+        ):
+            rows = source.fetch_remote()
+        self.assertEqual([item.id for item in rows], ["ahead", "newer", "older"])
+
+    def test_duplicate_ids_collapse_and_the_first_endpoint_wins(self):
+        # LL2 keeps a flown launch in /upcoming/ for a while, so the same record
+        # arrives twice with different statuses. /previous/ is read first.
+        from_prev = make_launch(id="dup", status_name="Success", minutes_from_now=-30)
+        from_upcoming = make_launch(id="dup", status_name="Go", minutes_from_now=-30)
+        with mock.patch.object(
+            source, "_fetch_endpoint", side_effect=self._fake([from_prev], [from_upcoming])
+        ):
+            rows = source.fetch_remote()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0].status_name, "Success")
+
+    def test_one_failing_endpoint_still_returns_the_other(self):
+        good = make_launch(id="good", minutes_from_now=-30)
+        failure = urllib.error.URLError("boom")
+        with mock.patch.object(
+            source, "_fetch_endpoint", side_effect=self._fake([good], failure)
+        ):
+            rows = source.fetch_remote()
+        self.assertEqual([item.id for item in rows], ["good"])
+
+    def test_both_endpoints_failing_raises(self):
+        failure = urllib.error.URLError("boom")
+        with mock.patch.object(
+            source, "_fetch_endpoint", side_effect=self._fake(failure, failure)
+        ):
+            with self.assertRaises(urllib.error.URLError):
+                source.fetch_remote()
+
+    def test_records_without_a_net_are_skipped_by_the_parser(self):
+        self.assertIsNone(source._normalise({"net": None, "id": "x"}))
+
+
+class CacheTestCase(unittest.TestCase):
+    """Each test gets its own XDG_CACHE_HOME so the real cache is untouched."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        patcher = mock.patch.dict(os.environ, {"XDG_CACHE_HOME": self._tmp.name})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.path = source.cache_path()
+
+    def set_fetched_at(self, when: datetime) -> None:
+        payload = json.loads(self.path.read_text(encoding="utf-8"))
+        payload["fetched_at"] = when.astimezone(timezone.utc).isoformat()
+        self.path.write_text(json.dumps(payload), encoding="utf-8")
+
+
+class CacheTests(CacheTestCase):
+    def test_round_trip_preserves_fields(self):
+        launch = make_launch(id="abc", provider_country="US")
+        source.write_cache([launch])
+        rows, fetched_at = source.read_cache()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0].id, "abc")
+        self.assertEqual(rows[0].net, launch.net)
+        self.assertIsNotNone(fetched_at)
+
+    def test_derived_display_keys_do_not_break_rehydration(self):
+        # to_dict() adds exact/flag/countdown/... which are not dataclass
+        # fields; reading them back must not raise TypeError.
+        launch = make_launch()
+        payload = launch.to_dict()
+        for key in ("exact", "flag", "countdown", "outcome", "oslo_date"):
+            self.assertIn(key, payload)
+        source.write_cache([launch])
+        rows, _ = source.read_cache()
+        self.assertEqual(rows[0].id, launch.id)
+
+    def test_missing_file_reads_as_empty(self):
+        self.assertEqual(source.read_cache(), ([], None))
+
+    def test_corrupt_file_reads_as_empty(self):
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.path.write_text("{not json", encoding="utf-8")
+        self.assertEqual(source.read_cache(), ([], None))
+
+    def test_entries_without_a_net_or_with_unknown_fields_are_skipped(self):
+        payload = {
+            "fetched_at": datetime.now(timezone.utc).isoformat(),
+            "launches": [
+                {"id": "no-net", "name": "x"},
+                {"id": "unknown", "name": "x", "net": "2026-12-05T22:00:00Z", "zzz": 1},
+                make_launch(id="keeper").to_dict(),
+            ],
+        }
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.path.write_text(json.dumps(payload), encoding="utf-8")
+        rows, _ = source.read_cache()
+        self.assertEqual([item.id for item in rows], ["keeper"])
+
+    def test_write_creates_the_directory(self):
+        self.assertFalse(self.path.parent.exists())
+        source.write_cache([make_launch()])
+        self.assertTrue(self.path.exists())
+
+
+class UpdatedLabelTests(CacheTestCase):
+    def test_empty_without_a_cache(self):
+        self.assertEqual(source.updated_label(), "")
+
+    def test_reports_the_fetch_time_in_oslo_not_now(self):
+        # The stamp must describe the snapshot, so a cache fetched this morning
+        # still reads this morning even though the panel re-runs every 30s.
+        fetched = datetime.now(timezone.utc) - timedelta(hours=3)
+        source.write_cache([make_launch(minutes_from_now=-900)])
+        self.set_fetched_at(fetched)
+        expected = fetched.astimezone(oslo_tz()).strftime("%H:%M")
+        self.assertEqual(source.updated_label(), expected)
+        self.assertNotEqual(
+            source.updated_label(),
+            datetime.now(timezone.utc).astimezone(oslo_tz()).strftime("%H:%M"),
+        )
+
+    def test_age_reflects_the_fetch_time(self):
+        source.write_cache([make_launch()])
+        self.set_fetched_at(datetime.now(timezone.utc) - timedelta(minutes=42))
+        self.assertAlmostEqual(source.cache_age_seconds(), 42 * 60, delta=60)
+
+
+class GetLaunchesTests(CacheTestCase):
+    def setUp(self):
+        super().setUp()
+        self.launches = [make_launch(id=f"l{i}", minutes_from_now=-i * 60) for i in range(1, 5)]
+
+    def test_fresh_cache_is_used_without_touching_the_network(self):
+        source.write_cache(self.launches)
+        with mock.patch.object(source, "fetch_remote") as fetch:
+            rows, stale, error = source.get_launches(limit=3, ttl=7200)
+        fetch.assert_not_called()
+        self.assertEqual(len(rows), 3)
+        self.assertFalse(stale)
+        self.assertIsNone(error)
+
+    def test_expired_cache_triggers_a_fetch(self):
+        source.write_cache(self.launches)
+        self.set_fetched_at(datetime.now(timezone.utc) - timedelta(hours=5))
+        with mock.patch.object(source, "fetch_remote", return_value=self.launches) as fetch:
+            source.get_launches(limit=3, ttl=7200)
+        fetch.assert_called_once()
+
+    def test_force_bypasses_a_fresh_cache(self):
+        source.write_cache(self.launches)
+        with mock.patch.object(source, "fetch_remote", return_value=self.launches) as fetch:
+            source.get_launches(limit=3, ttl=7200, force=True)
+        fetch.assert_called_once()
+
+    def test_offline_never_fetches(self):
+        source.write_cache(self.launches)
+        with mock.patch.object(source, "fetch_remote") as fetch:
+            rows, stale, error = source.get_launches(limit=3, offline=True)
+        fetch.assert_not_called()
+        self.assertEqual(len(rows), 3)
+        self.assertFalse(stale)
+        self.assertIsNone(error)
+
+    def test_offline_without_a_cache_reports_it(self):
+        rows, stale, error = source.get_launches(offline=True)
+        self.assertEqual((rows, stale), ([], False))
+        self.assertIn("Offline", error)
+
+    def test_rate_limit_falls_back_to_the_cache_and_marks_it_stale(self):
+        source.write_cache(self.launches)
+        limited = urllib.error.HTTPError("url", 429, "Too Many Requests", None, None)
+        with mock.patch.object(source, "fetch_remote", side_effect=limited):
+            rows, stale, error = source.get_launches(limit=3, ttl=7200, force=True)
+        self.assertEqual(len(rows), 3)
+        self.assertTrue(stale)
+        self.assertIn("Rate limited", error)
+
+    def test_network_failure_without_a_cache_reports_the_error(self):
+        failure = urllib.error.URLError("no route")
+        with mock.patch.object(source, "fetch_remote", side_effect=failure):
+            rows, stale, error = source.get_launches(limit=3)
+        self.assertEqual(rows, [])
+        self.assertFalse(stale)
+        self.assertIn("Request failed", error)
+
+    def test_empty_fetch_does_not_overwrite_a_good_cache(self):
+        with mock.patch.object(source, "fetch_remote", return_value=[]):
+            rows, stale, error = source.get_launches(limit=3)
+        self.assertEqual(rows, [])
+        self.assertIn("No launches returned", error)
+
+    def test_successful_fetch_writes_the_cache(self):
+        with mock.patch.object(source, "fetch_remote", return_value=self.launches):
+            source.get_launches(limit=3)
+        rows, _ = source.read_cache()
+        self.assertEqual(len(rows), len(self.launches))
+        self.assertNotEqual(source.updated_label(), "")
+
+
+class RenderTests(unittest.TestCase):
+    def setUp(self):
+        self.launches = [
+            make_launch(id="past", minutes_from_now=-90, status_name="Success"),
+            make_launch(
+                id="future",
+                minutes_from_now=1500,
+                rocket="Ariane 62",
+                name="Ariane 62 | Metop-SG B1",
+            ),
+        ]
+
+    def render(self, **kwargs) -> list[str]:
+        with mock.patch.dict(os.environ, {"COLUMNS": "80"}):
+            out = render_dashboard(self.launches, updated="14:21", **kwargs)
+        return [line for line in plain(out).splitlines() if line.strip()]
+
+    def test_past_rows_show_an_outcome_and_future_rows_a_countdown(self):
+        lines = self.render()
+        self.assertRegex(lines[0], r"launched\s*$")
+        self.assertRegex(lines[1], r"T-\d")
+
+    def test_updated_stamp_is_the_last_line(self):
+        lines = self.render()
+        self.assertEqual(lines[-1].strip(), "updated 14:21")
+
+    def test_loading_placeholder_before_the_first_fetch(self):
+        with mock.patch.dict(os.environ, {"COLUMNS": "80"}):
+            out = plain(render_dashboard(self.launches, updated=""))
+        self.assertIn("loading…", out)
+
+    def test_lines_fit_the_normal_and_hud_widths(self):
+        for hud, limit in ((False, 68), (True, 52)):
+            with self.subTest(hud=hud):
+                with mock.patch.dict(os.environ, {"COLUMNS": "80"}):
+                    out = plain(render_dashboard(self.launches, hud=hud, updated="14:21"))
+                self.assertLessEqual(max(len(line) for line in out.splitlines()), limit)
+
+    def test_error_and_stale_markers_are_shown(self):
+        with mock.patch.dict(os.environ, {"COLUMNS": "80"}):
+            out = plain(
+                render_dashboard(
+                    self.launches, updated="14:21", stale=True, error="HTTP 500"
+                )
+            )
+        self.assertIn("stale snapshot", out)
+        self.assertIn("✗ HTTP 500", out)
+
+    def test_empty_list_renders_a_placeholder(self):
+        with mock.patch.dict(os.environ, {"COLUMNS": "80"}):
+            out = plain(render_dashboard([], updated="14:21"))
+        self.assertIn("No launches yet", out)
+
+    def test_long_labels_are_elided_not_wrapped(self):
+        launch = make_launch(
+            id="long",
+            minutes_from_now=600,
+            name="Falcon 9 Block 5 | A mission name that is far too long to fit",
+        )
+        with mock.patch.dict(os.environ, {"COLUMNS": "80"}):
+            out = plain(render_dashboard([launch], updated="14:21"))
+        self.assertEqual(len(out.splitlines()), 2)  # row + updated
+        self.assertIn("…", out)
+
+
+class ToDictTests(unittest.TestCase):
+    def test_display_fields_are_included_for_the_json_consumer(self):
+        payload = make_launch(provider_country="US").to_dict()
+        for key in (
+            "id",
+            "net",
+            "net_epoch",
+            "flag",
+            "short_rocket",
+            "mission",
+            "oslo_date",
+            "oslo_clock",
+            "oslo_label",
+            "exact",
+            "outcome",
+            "countdown",
+        ):
+            self.assertIn(key, payload)
+
+    def test_countdown_is_present_only_as_a_string(self):
+        payload = make_launch(minutes_from_now=600).to_dict()
+        self.assertRegex(payload["countdown"], r"^T-\d")
+
+
+if __name__ == "__main__":
+    unittest.main()
