@@ -21,15 +21,16 @@ ShellRoot {
         target: "cards"
 
         // SUPER+U calls peek on press and unpeek on release. A second press within Theme.doubleTapMs of the
-        // previous one is a double-tap: it hides the stack, or shows it again if it was hidden. While hidden a
-        // single press does nothing (it would only flash the stack on the way to the double-tap).
+        // previous one is a double-tap: it hides the stack, or shows it again if it was hidden. Showing it again
+        // peeks too, so the stack flashes up on the second press and stays up for as long as that press is held.
+        // While hidden a single press does nothing (it would only flash the stack on the way to the double-tap).
         function peek(): void {
             var now = Date.now()
             var doubleTap = now - root.lastPeekAt < Theme.doubleTapMs
             root.lastPeekAt = doubleTap ? 0 : now
             if (doubleTap) {
                 Theme.hidden = !Theme.hidden
-                Theme.peeking = false
+                Theme.peeking = !Theme.hidden
             } else if (!Theme.hidden) {
                 Theme.peeking = true
             }

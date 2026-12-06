@@ -2,7 +2,7 @@
 
 Small status cards for the Omarchy (Hyprland + Quickshell) desktop, all in **one** Quickshell surface at the bottom
 right, below your windows. Hold SUPER+U to peek: the stack rises above the windows and turns opaque. Double-tap
-SUPER+U to hide the stack, and again to show it (it keeps running and refreshing while hidden; the state is not kept
+SUPER+U to hide the stack, and again to show it: the second tap of that double-tap peeks, so the stack flashes up and stays up while you hold the key (it keeps running and refreshing while hidden; the state is not kept
 across a restart).
 
 | Card | Shows | Data |
