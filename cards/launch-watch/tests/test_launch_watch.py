@@ -227,7 +227,7 @@ class SelectTests(unittest.TestCase):
         self.next_mid = make_launch(id="next-mid", minutes_from_now=5 * 24 * 60)
         self.next_far = make_launch(id="next-far", minutes_from_now=15 * 24 * 60)
 
-    def test_recent_is_newest_first_then_upcoming_soonest_first(self):
+    def test_rows_run_by_date_oldest_at_the_top(self):
         rows = source.select(
             [
                 self.past_old,
@@ -241,7 +241,7 @@ class SelectTests(unittest.TestCase):
         )
         self.assertEqual(
             [item.id for item in rows],
-            ["past-new", "past-mid", "past-old", "next-soon", "next-mid"],
+            ["past-old", "past-mid", "past-new", "next-soon", "next-mid"],
         )
 
     def test_launches_beyond_the_horizon_are_dropped(self):

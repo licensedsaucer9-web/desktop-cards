@@ -207,8 +207,9 @@ def select(
 
     Selected at call time rather than at fetch time, so a launch that flies
     between network refreshes still moves up the list on the next local run.
-    The recent block reads newest-first and the upcoming block soonest-first,
-    so each reads outwards from now.
+    The result reads as a table by date, oldest at the top and the furthest
+    launch into the future at the bottom: the `limit` most recent launches
+    (oldest first), then the upcoming ones (soonest first).
     """
     ref = now or datetime.now(timezone.utc)
     now_ts = ref.timestamp()
@@ -220,7 +221,7 @@ def select(
     soon = [item for item in launches if now_ts < item.net_epoch <= horizon]
     soon.sort(key=lambda item: item.net_epoch)
 
-    return past[:limit] + soon
+    return past[:limit][::-1] + soon
 
 
 def get_launches(

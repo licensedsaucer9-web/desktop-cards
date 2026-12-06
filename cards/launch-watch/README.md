@@ -33,8 +33,8 @@ Library has no outcome field, so it is derived: a flown status
 T-0 in the past that never flew means `delayed`; a status containing "cancel"
 means `cancelled`. Anything still ahead is `scheduled`.
 
-The card shows one flat list: the three most recent launches, newest first,
-then everything due within `UPCOMING_HORIZON_DAYS` (14) sorted soonest-first.
+The card shows one flat list ordered by date like a table, oldest at the top: the three most recent launches
+(oldest first), then everything due within `UPCOMING_HORIZON_DAYS` (14), soonest first, so the furthest launch is last.
 There is no header or divider: past rows name their outcome, upcoming rows
 count down, and that difference is what separates the two blocks. The right-hand
 column is left-aligned as a whole, so the `T-` prefixes and the outcome words
@@ -52,9 +52,9 @@ One line per launch, three most recent first then upcoming within
 14 days:
 
 ```
- 🇺🇸  Sat 5 Dec  22:00  Falcon 9 · NROL-132                 launched
- 🇺🇸  Fri 4 Dec  13:55  Falcon 9 · CHORUS                   launched
  🇷🇺  Thu 3 Dec      —  Soyuz 2.1b · 16 x Rassvet-3         launched
+ 🇺🇸  Fri 4 Dec  13:55  Falcon 9 · CHORUS                   launched
+ 🇺🇸  Sat 5 Dec  22:00  Falcon 9 · NROL-132                 launched
  🇺🇸  Mon 7 Dec  16:50  Falcon 9 · OneWeb 21                T-1d 02h
  🇨🇳  Thu 10 Dec     —  Long March 4B · Unknown Payload     T-3d 09h
  🇨🇳  Thu 10 Dec     —  Long March 12 · SatNet LEO Group T… T-3d 17h
