@@ -10,7 +10,7 @@ across a restart).
 | `cards/tuitype` | current book, progress, last speed, sync state | `tuitype status --json` (the [tuitype](https://github.com/licensedsaucer9-web/tuitype) repo; SUPER+SHIFT+U brings its typing window forward) |
 | `cards/launch-watch` | upcoming rocket launches, Oslo time | `python3 -m launch_watch --json` (Launch Library 2, cached) |
 | `cards/ai-usage` | remaining plan quota per AI provider (Claude, Codex, Grok, AGY, Freebuff) | `python3 -m ai_usage --json` |
-| `cards/theme` | current Omarchy theme name and creator (SUPER+ALT+T cycles theme) | `python3 -m theme_card --json` |
+| `cards/theme` | current Omarchy theme name, creator, and time to the next rotation (SUPER+ALT+T cycles theme) | `python3 -m theme_card --json` |
 
 ## One stack, no hardcoded spacing
 
