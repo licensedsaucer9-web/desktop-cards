@@ -43,8 +43,10 @@ all start at one shared x.
 ## Card
 
 `LaunchWatchCard.qml` is one card of the desktop-cards stack (see the repository README): it uses the shared
-`CardFrame` (header, body, `updated` line bottom right) and runs `python3 -m launch_watch --json --limit 3` every 30
-seconds. Placement, peek and theming belong to the stack, not to this card.
+`CardFrame` (header, body, `source` bottom left, `updated` line bottom right) and runs
+`python3 -m launch_watch --json --limit 3` every 30 seconds. The footer attributes the data to `thespacedevs.com`
+(the Launch Library 2 operator) in place of blank space, so attribution costs no height. Placement, peek and theming belong to the stack, not to this
+card.
 
 ### Row layout
 

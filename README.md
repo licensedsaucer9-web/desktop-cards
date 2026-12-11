@@ -22,8 +22,9 @@ The shared measurements (width, margins, gap, padding, fonts) and the palette (r
 
 ```
 shell.qml            the stack: theme, tuitype, launch-watch, ai-usage; IPC target "cards" (peek / unpeek / toggle)
-common/              Theme.qml (palette + measurements), CardFrame.qml (frame, header, "updated" line bottom
-                     right), JsonSource.qml (runs a command that prints JSON, on a timer), qml_contract.py
+common/              Theme.qml (palette + measurements), CardFrame.qml (frame, header, "source" bottom
+                     left, "updated" line bottom right), JsonSource.qml (runs a command that prints JSON,
+                     on a timer), qml_contract.py
 cards/<name>/        <Name>Card.qml, the producer (Python package) if the card has one, tests/
 test.sh              every card's tests the same way, then qmllint
 ```
