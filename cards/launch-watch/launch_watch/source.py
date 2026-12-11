@@ -169,7 +169,7 @@ def read_cache() -> tuple[list[Launch], str | None]:
         # Display-only keys written by to_dict; not dataclass fields.
         for derived in ("exact", "flag", "short_rocket", "mission",
                         "oslo_date", "oslo_clock", "oslo_label", "outcome",
-                        "countdown"):
+                        "countdown", "elapsed"):
             entry.pop(derived, None)
         try:
             out.append(Launch(**entry))

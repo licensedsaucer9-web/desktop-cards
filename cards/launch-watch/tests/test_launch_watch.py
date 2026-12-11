@@ -29,12 +29,17 @@ from launch_watch import source  # noqa: E402
 from launch_watch.models import (  # noqa: E402
     Launch,
     format_countdown,
+    format_elapsed,
     oslo_tz,
     parse_iso,
 )
 from launch_watch.render import OUTCOME_WIDTH, render_dashboard  # noqa: E402
 
 ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
+
+# 12:00 in Oslo on 11 December 2026 (UTC+1). The day-boundary and T+ cases pass
+# this as ``now``, so the tests cannot drift with the wall clock or the season.
+NOON_OSLO = datetime(2026, 12, 11, 11, 0, tzinfo=timezone.utc)
 
 
 def plain(text: str) -> str:
@@ -103,6 +108,27 @@ class FormatCountdownTests(unittest.TestCase):
             self.assertTrue(format_countdown(seconds).startswith("T-"))
 
 
+class ElapsedFormatTests(unittest.TestCase):
+    def test_mirrors_the_countdown_format(self):
+        self.assertEqual(format_elapsed(2 * 3600 + 15 * 60), "T+2h 15m")
+        self.assertEqual(format_elapsed(3600), "T+1h 00m")
+        self.assertEqual(format_elapsed(59 * 60), "T+59m")
+        self.assertEqual(format_elapsed(42), "T+42s")
+
+    def test_zero_and_negative_both_read_as_t0(self):
+        self.assertEqual(format_elapsed(0), "T+0")
+        self.assertEqual(format_elapsed(-5), "T+0")
+
+    def test_never_exceeds_the_column_within_one_day(self):
+        widest = max(len(format_elapsed(seconds)) for seconds in range(0, 86400, 431))
+        self.assertLessEqual(widest, OUTCOME_WIDTH)
+        self.assertEqual(len(format_elapsed(23 * 3600 + 59 * 60)), OUTCOME_WIDTH)
+
+    def test_elapsed_seconds_counts_up_from_t0(self):
+        launch = make_launch(net_epoch=NOON_OSLO.timestamp() - 900)
+        self.assertAlmostEqual(launch.elapsed_seconds(now=NOON_OSLO), 900, delta=2)
+
+
 class OutcomeTests(unittest.TestCase):
     def test_flown_status_means_launched(self):
         for status in ("Success", "Failure", "Partial Failure", "In Flight"):
@@ -124,13 +150,34 @@ class OutcomeTests(unittest.TestCase):
             make_launch(status_name="Cancelled - weather").outcome(), "cancelled"
         )
 
-    def test_past_non_flown_means_delayed(self):
-        launch = make_launch(minutes_from_now=-30, status_name="Go")
-        self.assertEqual(launch.outcome(), "delayed")
+    def test_past_non_flown_on_an_earlier_day_means_delayed(self):
+        launch = make_launch(net="2026-12-09T11:00:00Z", status_name="Go")
+        self.assertEqual(launch.outcome(now=NOON_OSLO), "delayed")
 
     def test_future_non_flown_means_scheduled(self):
-        launch = make_launch(minutes_from_now=30, status_name="Go")
-        self.assertEqual(launch.outcome(), "scheduled")
+        launch = make_launch(net="2026-12-11T13:00:00Z", status_name="Go")
+        self.assertEqual(launch.outcome(now=NOON_OSLO), "scheduled")
+
+    def test_a_t0_that_just_passed_is_still_today(self):
+        launch = make_launch(net="2026-12-11T09:30:00Z", status_name="Go")
+        self.assertEqual(launch.outcome(now=NOON_OSLO), "today")
+
+    def test_today_follows_oslo_midnight_not_utc_midnight(self):
+        # 00:30 Oslo on the 11th: same Oslo date as the fixed now, although the
+        # UTC date still reads the 10th.
+        launch = make_launch(net="2026-12-10T23:30:00Z", status_name="Go")
+        self.assertEqual(launch.outcome(now=NOON_OSLO), "today")
+
+    def test_the_day_ending_turns_today_into_delayed(self):
+        # 23:00 Oslo on the 10th is yesterday's schedule by the fixed now.
+        launch = make_launch(net="2026-12-10T22:00:00Z", status_name="Go")
+        self.assertEqual(launch.outcome(now=NOON_OSLO), "delayed")
+
+    def test_a_confirmed_delay_wins_even_on_the_day(self):
+        for over in ({"status_name": "Delayed"}, {"status_abbrev": "Delay"}):
+            with self.subTest(**over):
+                launch = make_launch(net="2026-12-11T09:30:00Z", **over)
+                self.assertEqual(launch.outcome(now=NOON_OSLO), "delayed")
 
     def test_status_matching_is_case_insensitive(self):
         self.assertEqual(
@@ -139,8 +186,8 @@ class OutcomeTests(unittest.TestCase):
         )
 
     def test_unknown_status_in_the_past_is_delayed_not_launched(self):
-        launch = make_launch(minutes_from_now=-30, status_name="TBD")
-        self.assertEqual(launch.outcome(), "delayed")
+        launch = make_launch(net="2026-12-09T11:00:00Z", status_name="TBD")
+        self.assertEqual(launch.outcome(now=NOON_OSLO), "delayed")
 
 
 class OsloTimeTests(unittest.TestCase):
@@ -356,7 +403,7 @@ class CacheTests(CacheTestCase):
         # fields; reading them back must not raise TypeError.
         launch = make_launch()
         payload = launch.to_dict()
-        for key in ("exact", "flag", "countdown", "outcome", "oslo_date"):
+        for key in ("exact", "flag", "countdown", "elapsed", "outcome", "oslo_date"):
             self.assertIn(key, payload)
         source.write_cache([launch])
         rows, _ = source.read_cache()
@@ -560,6 +607,25 @@ class RenderTests(unittest.TestCase):
         self.assertRegex(lines[0], r"launched\s*$")
         self.assertRegex(lines[1], r"T-\d")
 
+    def test_a_launch_that_just_passed_reads_as_elapsed(self):
+        launch = make_launch(
+            id="today", net="2026-12-11T09:00:00Z", precision="MIN", status_name="Go"
+        )
+        with mock.patch.dict(os.environ, {"COLUMNS": "80"}):
+            out = plain(render_dashboard([launch], updated="14:21", now=NOON_OSLO))
+        self.assertIn("T+2h 00m", out)
+
+    def test_a_date_only_launch_today_reads_as_today(self):
+        # net_precision=DAY means there is no clock to count from, so the row
+        # must say "today" rather than invent a T+ value.
+        launch = make_launch(
+            id="dayonly", net="2026-12-11T00:00:00Z", precision="DAY", status_name="Go"
+        )
+        with mock.patch.dict(os.environ, {"COLUMNS": "80"}):
+            out = plain(render_dashboard([launch], updated="14:21", now=NOON_OSLO))
+        self.assertIn("today", out)
+        self.assertNotIn("T+", out)
+
     def test_updated_stamp_is_the_last_line(self):
         lines = self.render()
         self.assertEqual(lines[-1].strip(), "updated 14:21")
@@ -619,6 +685,7 @@ class ToDictTests(unittest.TestCase):
             "exact",
             "outcome",
             "countdown",
+            "elapsed",
         ):
             self.assertIn(key, payload)
 

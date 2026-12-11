@@ -32,6 +32,7 @@ Singleton {
     property color background: "#181d20"
     property color foreground: "#d3c6aa"
     property color accent: "#7fbbb3"
+    property color blue: accent    // "in progress" states, until the theme names a blue of its own
     property color cyan: "#83c092"
     property color green: "#a7c080"
     property color yellow: "#dbbc7f"
@@ -55,6 +56,7 @@ Singleton {
         if (map.darker_background || map.background) root.background = map.darker_background || map.background
         if (map.foreground) root.foreground = map.foreground
         if (map.accent || map.blue) root.accent = map.accent || map.blue
+        if (map.bright_blue || map.blue) root.blue = map.bright_blue || map.blue
         if (map.cyan || map.accent) root.cyan = map.cyan || map.accent
         if (map.green) root.green = map.green
         if (map.yellow) root.yellow = map.yellow

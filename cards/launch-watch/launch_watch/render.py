@@ -5,7 +5,7 @@ from __future__ import annotations
 import shutil
 from datetime import datetime, timezone
 
-from launch_watch.models import Launch, format_countdown
+from launch_watch.models import Launch, format_countdown, format_elapsed
 from launch_watch.source import updated_label
 
 RESET = "\x1b[0m"
@@ -58,11 +58,15 @@ def _line(item: Launch, now: datetime, width: int) -> str:
 
     kind = item.outcome(now)
     colour = outcome_color(kind)
-    # Past rows name their outcome, future rows count down to T-0. Both are
-    # left-aligned in the same column, so the T- prefix and the first letter of
-    # "launched" start at one shared x rather than two ragged edges.
+    # Past rows name their outcome, future rows count down to T-0, and a launch
+    # whose T-0 has just gone by keeps counting up on the day it was due. All
+    # are left-aligned in the same column, so the T- prefix and the first letter
+    # of "launched" start at one shared x rather than two ragged edges.
     if kind == "scheduled":
         text = format_countdown(item.countdown_seconds(now))
+    elif kind == "today":
+        # A date-only record has no clock to count from, so it just says today.
+        text = format_elapsed(item.elapsed_seconds(now)) if item.exact else "today"
     else:
         text = kind
     text = text.ljust(OUTCOME_WIDTH)
@@ -82,8 +86,9 @@ def render_dashboard(
     stale: bool = False,
     error: str | None = None,
     updated: str | None = None,
+    now: datetime | None = None,
 ) -> str:
-    now = datetime.now(timezone.utc)
+    now = now or datetime.now(timezone.utc)
     cols = shutil.get_terminal_size((80, 24)).columns
     width = min(cols - 1, 52 if hud else 68)
 
