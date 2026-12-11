@@ -24,6 +24,7 @@ CardFrame {
 
     function outcomeColor(kind) {
         if (kind === "launched") return Theme.green
+        if (kind === "today") return Theme.blue   // still in flight, not a finished launch
         if (kind === "delayed") return Theme.yellow
         if (kind === "cancelled") return Theme.red
         return Theme.fg(0.55)
@@ -34,6 +35,15 @@ CardFrame {
         if (item.short_rocket) parts.push(item.short_rocket)
         if (item.mission) parts.push(item.mission)
         return parts.join(" · ")
+    }
+
+    // A launch whose T-0 has just passed keeps counting up while it is still
+    // today's schedule; a date-only record (no clock) only has "today" to show.
+    // That state is blue (in progress) rather than green (flown).
+    function outcomeText(item) {
+        if (item.outcome === "scheduled") return item.countdown || ""
+        if (item.outcome === "today") return item.exact ? (item.elapsed || "") : "today"
+        return item.outcome || ""
     }
 
     JsonSource {
@@ -100,7 +110,7 @@ CardFrame {
                 Layout.fillWidth: true
             }
             Text {
-                text: modelData.outcome === "scheduled" ? (modelData.countdown || "") : (modelData.outcome || "")
+                text: card.outcomeText(modelData)
                 color: card.outcomeColor(modelData.outcome)
                 font.pixelSize: Theme.fontMeta
                 Layout.preferredWidth: card.outcomeWidth

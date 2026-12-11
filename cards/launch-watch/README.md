@@ -27,11 +27,16 @@ have to reason about time zones themselves. `exact` is false when T-0 is only
 known to the day, in which case `oslo_clock` is `—`; that keeps Long March
 placeholders from being presented as real launch times.
 
-`outcome` is one of `launched`, `delayed`, `cancelled` or `scheduled`. Launch
-Library has no outcome field, so it is derived: a flown status
+`outcome` is one of `launched`, `cancelled`, `delayed`, `today` or `scheduled`.
+Launch Library has no outcome field, so it is derived: a flown status
 (`Success`, `Failure`, `Partial Failure`, `In Flight`) means `launched`; a
-T-0 in the past that never flew means `delayed`; a status containing "cancel"
-means `cancelled`. Anything still ahead is `scheduled`.
+status containing "cancel" means `cancelled`; a status naming a delay means
+`delayed`; a T-0 that has passed keeps the launch `today` until the Oslo date
+rolls over, because a window that has only just opened has not slipped yet and
+a date-only record has no moment to call late. A T-0 that passed on an earlier
+Oslo day means `delayed`, and anything still ahead is `scheduled`. On the card
+`today` is drawn in the theme's blue rather than the green used for a finished
+launch, so a window that has only just opened reads as current.
 
 The card shows one flat list ordered by date like a table, oldest at the top: the three most recent launches
 (oldest first), then everything due within `UPCOMING_HORIZON_DAYS` (14), soonest first, so the furthest launch is last.
@@ -76,10 +81,13 @@ One line per launch, three most recent first then upcoming within
 - **`—` instead of a clock** when T-0 is only known to the day.
 - **No location**, and the right-hand column is left-aligned inside a 58px box
   so the `T-` prefix and the outcome words share one edge.
-- **Upcoming rows count down, past rows name an outcome.** The `T-` values are
-  re-derived from the cache every 30 seconds (`format_countdown`), so they tick
-  without spending a request. `scheduled` is still the `outcome` value in
-  `--json`, but it is never shown on the card.
+- **Upcoming rows count down, past rows name an outcome, and a launch that has
+  only just passed keeps ticking up on its own day.** `T-`/`T+` values are
+  re-derived from the cache every 30 seconds (`format_countdown`,
+  `format_elapsed`), so they tick without spending a request. A date-only
+  record (no clock time, e.g. today's Soyuz) shows `today` instead of inventing
+  a `T+` value, and becomes `delayed` once the Oslo day is over or the feed
+  confirms a delay.
 - **`updated HH:MM`** reports when the snapshot was *fetched*, not when the row
   was drawn — the panel re-runs every 30 seconds but only refetches every two
   hours, so a render-time clock would claim fresher data than exists.

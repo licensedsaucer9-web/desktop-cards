@@ -47,25 +47,39 @@ def parse_iso(value: str | None) -> datetime | None:
     return dt.astimezone(timezone.utc)
 
 
+def _format_offset(seconds: float, sign: str) -> str:
+    """Two units at most, so the string stays inside OUTCOME_WIDTH."""
+    secs = int(seconds)
+    if secs <= 0:
+        return f"{sign}0"
+    days, rem = divmod(secs, 86400)
+    hours, rem = divmod(rem, 3600)
+    mins = rem // 60
+    if days > 0:
+        return f"{sign}{days}d {hours:02d}h"
+    if hours > 0:
+        return f"{sign}{hours}h {mins:02d}m"
+    if mins > 0:
+        return f"{sign}{mins}m"
+    return f"{sign}{secs}s"
+
+
 def format_countdown(seconds: float) -> str:
     """'T-3d 04h' / 'T-2h 15m' / 'T-8m' / 'T-42s' / 'T-0' for an upcoming T-0.
 
     Two units at most, so the string stays inside OUTCOME_WIDTH. The 14-day
     horizon caps this at 'T-14d 00h', which is exactly nine characters.
     """
-    secs = int(seconds)
-    if secs <= 0:
-        return "T-0"
-    days, rem = divmod(secs, 86400)
-    hours, rem = divmod(rem, 3600)
-    mins = rem // 60
-    if days > 0:
-        return f"T-{days}d {hours:02d}h"
-    if hours > 0:
-        return f"T-{hours}h {mins:02d}m"
-    if mins > 0:
-        return f"T-{mins}m"
-    return f"T-{secs}s"
+    return _format_offset(seconds, "T-")
+
+
+def format_elapsed(seconds: float) -> str:
+    """'T+2h 15m' for a T-0 that has just passed and is still today's schedule.
+
+    Same shape as format_countdown, so past and future rows share one right-hand
+    column; a whole day of slip still caps at 'T+23h 59m' (nine characters).
+    """
+    return _format_offset(seconds, "T+")
 
 
 @dataclass
@@ -146,12 +160,28 @@ class Launch:
             return 0.0
         return self.net_epoch - ref.timestamp()
 
+    def elapsed_seconds(self, now: datetime | None = None) -> float:
+        ref = now or datetime.now(timezone.utc)
+        if not self.net_epoch:
+            return 0.0
+        return ref.timestamp() - self.net_epoch
+
+    def _same_oslo_day(self, ref: datetime) -> bool:
+        dt = self.oslo_datetime()
+        return dt is not None and dt.date() == ref.astimezone(oslo_tz()).date()
+
     def outcome(self, now: datetime | None = None) -> str:
-        """'launched', 'delayed', 'cancelled' or 'scheduled'.
+        """'launched', 'cancelled', 'delayed', 'today' or 'scheduled'.
 
         Derived, because Launch Library has no outcome field: a flown status
-        means launched, a past T-0 with a non-flown status means it slipped,
-        and anything still ahead is merely scheduled.
+        means launched, a status naming a delay means delayed, and anything
+        still ahead is merely scheduled.
+
+        A T-0 that has just passed stays 'today' until the Oslo date rolls
+        over: a window that has only just opened has not slipped yet, and a
+        date-only record (no clock time) has no moment to call late. Both are
+        what the card showed before, but 'delayed' claimed more than the feed
+        knew.
         """
         abbrev = self.status_abbrev.strip().lower()
         name = self.status_name.strip().lower()
@@ -159,9 +189,11 @@ class Launch:
             return "cancelled"
         if abbrev in FLOWN_STATUSES or name in FLOWN_STATUSES:
             return "launched"
+        if "delay" in abbrev or "delay" in name:
+            return "delayed"
         ref = now or datetime.now(timezone.utc)
         if self.net_epoch and self.net_epoch <= ref.timestamp():
-            return "delayed"
+            return "today" if self._same_oslo_day(ref) else "delayed"
         return "scheduled"
 
     def to_dict(self) -> dict[str, Any]:
@@ -175,4 +207,5 @@ class Launch:
         d["oslo_label"] = self.oslo_label()
         d["outcome"] = self.outcome()
         d["countdown"] = format_countdown(self.countdown_seconds())
+        d["elapsed"] = format_elapsed(self.elapsed_seconds())
         return d
