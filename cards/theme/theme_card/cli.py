@@ -6,6 +6,7 @@ import json
 import os
 import re
 import subprocess
+import time
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -47,6 +48,57 @@ def git_remote_origin(theme_dir: Path) -> str:
     return res.stdout.strip() if res.returncode == 0 else ""
 
 
+TIMER_UNIT = "omarchy-theme-rotate.timer"
+
+
+def timer_next_epoch(unit: str = TIMER_UNIT) -> float | None:
+    """Epoch seconds of the rotation timer's next elapse, or None when it is not scheduled."""
+    try:
+        res = subprocess.run(
+            ["systemctl", "--user", "list-timers", unit, "--no-pager", "-o", "json"],
+            capture_output=True,
+            text=True,
+            timeout=2,
+            check=False,
+        )
+        if res.returncode != 0:
+            return None
+        entries = json.loads(res.stdout or "[]")
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+    for entry in entries if isinstance(entries, list) else []:
+        if not isinstance(entry, dict) or entry.get("unit") != unit:
+            continue
+        nxt = entry.get("next")
+        if isinstance(nxt, (int, float)) and nxt > 0:
+            return nxt / 1_000_000  # systemd prints microseconds since the epoch
+    return None
+
+
+def next_cycle_seconds(*, next_epoch=timer_next_epoch, now=time.time) -> int | None:
+    """Seconds until the next scheduled rotation, or None when no timer is due."""
+    nxt = next_epoch()
+    if nxt is None:
+        return None
+    return max(0, round(nxt - now()))
+
+
+def format_duration(seconds: int | None) -> str:
+    """Compact hour-scale duration for the card: 4680 -> '1h 18m'."""
+    if seconds is None:
+        return ""
+    if seconds < 60:
+        return "<1m"
+    days, rest = divmod(seconds, 86400)
+    hours, rest = divmod(rest, 3600)
+    minutes = rest // 60
+    if days:
+        return f"{days}d {hours}h"
+    if hours:
+        return f"{hours}h {minutes}m"
+    return f"{minutes}m"
+
+
 def resolve_creator(
     slug: str,
     *,
@@ -77,14 +129,16 @@ def get_theme_info(
     user_themes_dir: Path | None = None,
     stock_themes_dir: Path | None = None,
     remote_lookup=git_remote_origin,
+    cycle_seconds_lookup=None,
 ) -> dict[str, str]:
-    """Return slug, display name, and creator for the active Omarchy theme."""
+    """Return slug, display name, creator and time to the next rotation for the active theme."""
     base_state = state_home or Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state")
     theme_name_path = base_state / "omarchy" / "current" / "theme.name"
     try:
         slug = theme_name_path.read_text(encoding="utf-8").strip()
     except OSError:
         slug = ""
+    seconds = (cycle_seconds_lookup or next_cycle_seconds)()
     return {
         "slug": slug,
         "name": format_theme_name(slug),
@@ -94,6 +148,7 @@ def get_theme_info(
             stock_themes_dir=stock_themes_dir,
             remote_lookup=remote_lookup,
         ),
+        "next_cycle": format_duration(seconds),
     }
 
 
@@ -106,5 +161,6 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(info))
     else:
         creator = f" by {info['creator']}" if info["creator"] else ""
-        print(f"{info['name']}{creator}")
+        cycle = f" · next in {info['next_cycle']}" if info["next_cycle"] else ""
+        print(f"{info['name']}{creator}{cycle}")
     return 0

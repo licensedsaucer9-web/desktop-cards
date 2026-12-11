@@ -15,7 +15,7 @@ from theme_card import cli  # noqa: E402
 
 class Contract(unittest.TestCase):
     def test_qml_reads_only_fields_the_json_has(self):
-        sample = {"slug": "lumon", "name": "Lumon", "creator": "OldJobobo"}
+        sample = {"slug": "lumon", "name": "Lumon", "creator": "OldJobobo", "next_cycle": "1h 18m"}
         with mock.patch.object(cli, "get_theme_info", return_value=sample), \
                 mock.patch("builtins.print") as printed:
             cli.main(["--json"])
