@@ -7,10 +7,10 @@ across a restart).
 
 | Card | Shows | Data |
 | --- | --- | --- |
+| `cards/theme` | current Omarchy theme name, creator, and time to the next rotation (SUPER+ALT+T cycles theme) | `python3 -m theme_card --json` |
 | `cards/tuitype` | current book, progress, last speed, sync state | `tuitype status --json` (the [tuitype](https://github.com/licensedsaucer9-web/tuitype) repo; SUPER+SHIFT+U brings its typing window forward) |
 | `cards/launch-watch` | upcoming rocket launches, Oslo time | `python3 -m launch_watch --json` (Launch Library 2, cached) |
 | `cards/ai-usage` | remaining plan quota per AI provider (Claude, Codex, Grok, AGY, Freebuff) | `python3 -m ai_usage --json` |
-| `cards/theme` | current Omarchy theme name, creator, and time to the next rotation (SUPER+ALT+T cycles theme) | `python3 -m theme_card --json` |
 
 ## One stack, no hardcoded spacing
 
@@ -21,7 +21,7 @@ The shared measurements (width, margins, gap, padding, fonts) and the palette (r
 `common/Theme.qml`, so a card cannot drift from the others.
 
 ```
-shell.qml            the stack: tuitype, launch-watch, ai-usage, theme; IPC target "cards" (peek / unpeek / toggle)
+shell.qml            the stack: theme, tuitype, launch-watch, ai-usage; IPC target "cards" (peek / unpeek / toggle)
 common/              Theme.qml (palette + measurements), CardFrame.qml (frame, header, "updated" line bottom
                      right), JsonSource.qml (runs a command that prints JSON, on a timer), qml_contract.py
 cards/<name>/        <Name>Card.qml, the producer (Python package) if the card has one, tests/
