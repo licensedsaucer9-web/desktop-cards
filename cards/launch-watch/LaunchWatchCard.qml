@@ -19,6 +19,7 @@ CardFrame {
 
     title: "Launches"
     hint: "Oslo time"
+    source: "thespacedevs.com"
     updated: src.value && src.value.updated ? "updated " + src.value.updated : ""
 
     function outcomeColor(kind) {
