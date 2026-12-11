@@ -50,6 +50,25 @@ Hyprland wiring (`~/.config/hypr`): `autostart.lua` runs the `quickshell` line a
 (`o.bind_hold`) to the `peek` and `unpeek` calls. The CLIs `~/.local/bin/ai-usage` and `launch-watch` put
 `cards/<name>` on `PYTHONPATH`.
 
+### Not in this repository
+
+Two pieces the theme card depends on live outside this repo and outside every git repo: they exist only on this
+machine, so GitHub does not back them up and they are lost if the desktop is set up from scratch. Neither is
+recreated by `~/.local/share/omarchy-dark-themes/ensure.sh`, which installs only `omarchy-theme-list` and
+`theme-mode`.
+
+- `~/.local/bin/omarchy-theme-rotate` does the rotation (a different theme, then a different wallpaper from it),
+  run by the user units `omarchy-theme-rotate.timer` / `.service` with `OnActiveSec=2h`. It restarts the timer at
+  the start of every run, which is what makes SUPER+ALT+T reset the countdown to a full two hours; without that
+  line a manual cycle would leave the old deadline in place.
+- `~/.config/hypr/bindings.lua` binds `SUPER + ALT + T` to
+  `systemctl --user start --no-block omarchy-theme-rotate.service`. Because the shortcut starts the service, the
+  script sees `INVOCATION_ID` set and cannot distinguish a keypress from a scheduled run — hence the unconditional
+  reset above rather than a check on that variable.
+
+The card itself degrades quietly when the timer is missing: `next_cycle` comes back empty and the `↻ next in …`
+line is hidden.
+
 ## Tests
 
 ```
