@@ -1,0 +1,9 @@
+[project]
+name = "theme-card"
+version = "0.1.0"
+description = "Current Omarchy theme name and creator for desktop-cards"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.scripts]
+theme-card = "theme_card.cli:main"

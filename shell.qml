@@ -7,10 +7,11 @@ import "common"
 import "cards/tuitype"
 import "cards/launch-watch"
 import "cards/ai-usage"
+import "cards/theme"
 
 // All desktop cards in ONE layer-shell surface at the bottom right, below the windows: a single ColumnLayout, so the
 // cards stack by their own content height and can never overlap or leave gaps. Top to bottom:
-// tuitype, launch-watch, ai-usage. SUPER+U peeks (raises the stack above the windows); a double-tap hides or shows it:
+// tuitype, launch-watch, ai-usage, theme. SUPER+U peeks (raises the stack above the windows); a double-tap hides or shows it:
 //   qs -p <this directory> ipc call cards peek|unpeek|toggle|hide|show
 ShellRoot {
     id: root
@@ -84,6 +85,7 @@ ShellRoot {
             TuitypeCard {}
             LaunchWatchCard {}
             AiUsageCard {}
+            ThemeCard {}
         }
     }
 }
