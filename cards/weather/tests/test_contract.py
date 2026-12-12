@@ -24,7 +24,7 @@ class Contract(unittest.TestCase):
                 mock.patch("builtins.print") as printed:
             cli.main(["--json"])
         produced = json.loads(printed.call_args[0][0])
-        roots = [r"modelData", r"info", r"current", r"today", r"src\.value"]
+        roots = [r"modelData", r"info", r"header", r"current", r"today", r"src\.value"]
         missing = qml_contract.qml_reads(CARD / "WeatherCard.qml", roots) \
             - qml_contract.json_keys(produced)
         self.assertEqual(missing, set())
