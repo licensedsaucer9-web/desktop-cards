@@ -519,10 +519,14 @@ class GetLaunchesTests(CacheTestCase):
         self.assertIn("Request failed", error)
 
     def test_empty_fetch_does_not_overwrite_a_good_cache(self):
+        source.write_cache(self.launches)
+        self.set_fetched_at(datetime.now(timezone.utc) - timedelta(hours=5))
         with mock.patch.object(source, "fetch_remote", return_value=[]):
             rows, stale, error = source.get_launches(limit=3)
-        self.assertEqual(rows, [])
+        self.assertEqual(len(rows), 3)
+        self.assertTrue(stale)
         self.assertIn("No launches returned", error)
+        self.assertEqual(len(source.read_cache()[0]), len(self.launches))
 
     def test_successful_fetch_writes_the_cache(self):
         with mock.patch.object(source, "fetch_remote", return_value=self.launches):
