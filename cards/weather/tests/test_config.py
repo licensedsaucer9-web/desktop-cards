@@ -68,6 +68,14 @@ class Options(unittest.TestCase):
         self.assertIn(key, [place["key"] for place in config.all_places()])
         self.assertIn(key, [place["key"] for place in source.options_payload()["places"]])
 
+    def test_picking_the_second_place_of_a_name_again_does_not_duplicate_it(self):
+        france = {"name": "Paris", "region": "France", "latitude": 48.85, "longitude": 2.35}
+        texas = {"name": "Paris", "region": "Texas, United States", "latitude": 33.66, "longitude": -95.56}
+        config.remember_place(france)
+        first = config.remember_place(texas)
+        self.assertEqual(config.remember_place(texas), first)
+        self.assertEqual(sorted(config.saved_places()), ["paris", "paris-2"])
+
     def test_a_searched_place_survives_without_the_geocoder(self):
         config.remember_place(
             {"name": "Tromsø", "region": "Tromsø, Norway", "latitude": 69.65, "longitude": 18.96,

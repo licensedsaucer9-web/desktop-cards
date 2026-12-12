@@ -153,7 +153,7 @@ def remember_place(record: dict[str, Any]) -> str:
     stored = saved_places()
     if key in stored and stored[key] != clean:
         counter = 2
-        while f"{key}-{counter}" in stored:
+        while stored.get(f"{key}-{counter}", clean) != clean:
             counter += 1
         key = f"{key}-{counter}"
     stored[key] = clean
