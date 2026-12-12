@@ -1,7 +1,7 @@
 [project]
 name = "weather"
 version = "0.1.0"
-description = "Weather card producer for the desktop-cards stack (Open-Meteo, no API key)"
+description = "Weather card producer for the desktop-cards stack (yr.no by default, no API key)"
 requires-python = ">=3.11"
 dependencies = []
 

@@ -19,6 +19,9 @@ ShellRoot {
 
     property double lastPeekAt: 0
 
+    // The weather card's options panel: SUPER + ALT + W toggles it, Escape (or the same binding) closes it.
+    property bool optionsOpen: false
+
     IpcHandler {
         target: "cards"
 
@@ -54,6 +57,14 @@ ShellRoot {
         function show(): void {
             Theme.hidden = false
         }
+
+        function options(): void {
+            root.optionsOpen = !root.optionsOpen
+        }
+
+        function closeOptions(): void {
+            root.optionsOpen = false
+        }
     }
 
     PanelWindow {
@@ -86,8 +97,15 @@ ShellRoot {
             ThemeCard {}
             TuitypeCard {}
             LaunchWatchCard {}
-            WeatherCard {}
+            WeatherCard { id: weatherCard }
             AiUsageCard {}
         }
+    }
+
+    // Above the stack, its own surface: opening it must not resize the cards or take their focus.
+    OptionsPanel {
+        open: root.optionsOpen
+        onClosed: root.optionsOpen = false
+        onApplied: weatherCard.reload()
     }
 }

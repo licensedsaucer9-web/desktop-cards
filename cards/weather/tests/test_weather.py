@@ -1,8 +1,9 @@
-"""Producer tests: formatting, the payload, the renderer and every cache branch, with no network."""
+"""Formatting, the Open-Meteo payload, the renderer, dispatch and the cache — with no network."""
 
 from __future__ import annotations
 
 import json
+import os
 import sys
 import tempfile
 import unittest
@@ -14,7 +15,7 @@ from urllib.error import URLError
 CARD = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(CARD))
 
-from weather import cli, models, render, source  # noqa: E402
+from weather import cli, config, models, render, source  # noqa: E402
 
 
 def forecast(days: int = 5) -> dict:
@@ -50,9 +51,11 @@ def forecast(days: int = 5) -> dict:
 
 
 def payload(days: int = 5) -> dict:
-    return models.build_payload(
+    data = models.build_payload(
         forecast(days), place="Oslo", region="Oslo, Norway", latitude=59.9, longitude=10.7
     )
+    data.update({"service": "open-meteo", "source": "open-meteo.com", "place_key": "oslo"})
+    return data
 
 
 class Wording(unittest.TestCase):
@@ -112,14 +115,22 @@ class Payload(unittest.TestCase):
         self.assertIn("stale", render.render(payload(), stale=True))
 
 
-class Cache(unittest.TestCase):
+class Isolated(unittest.TestCase):
+    """A throwaway config and cache directory: no test touches the real desktop's choices."""
+
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        patcher = mock.patch.object(source, "cache_path", lambda: Path(self.tmp.name) / "cache.json")
+        self.home = tempfile.TemporaryDirectory()
+        self.addCleanup(self.home.cleanup)
+        env = {
+            "XDG_CONFIG_HOME": str(Path(self.home.name) / "config"),
+            "XDG_CACHE_HOME": str(Path(self.home.name) / "cache"),
+        }
+        patcher = mock.patch.dict(os.environ, env)
         patcher.start()
         self.addCleanup(patcher.stop)
 
+
+class Cache(Isolated):
     def test_round_trip(self):
         source.write_cache(payload())
         cached, fetched_at, age = source.read_cache()
@@ -141,87 +152,96 @@ def fresh_stamp(seconds_ago: float) -> str:
     return (datetime.now(timezone.utc) - timedelta(seconds=seconds_ago)).isoformat()
 
 
-class GetWeather(unittest.TestCase):
+class Dispatch(Isolated):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        patcher = mock.patch.object(source, "cache_path", lambda: Path(self.tmp.name) / "cache.json")
+        super().setUp()
+        self.met = mock.MagicMock(side_effect=lambda place, days: payload())
+        self.openmeteo = mock.MagicMock(side_effect=lambda place, days: payload())
+        patcher = mock.patch.object(source, "PROVIDERS", {"met": self.met, "open-meteo": self.openmeteo})
         patcher.start()
         self.addCleanup(patcher.stop)
 
-    def test_fresh_cache_is_served_without_the_network(self):
-        with mock.patch.object(source, "read_cache", return_value=(payload(), fresh_stamp(30), 30.0)):
-            with mock.patch.object(source, "geocode", side_effect=AssertionError("network")), \
-                    mock.patch.object(source, "fetch_forecast", side_effect=AssertionError("network")):
-                data, stale, error = source.get_weather("Oslo")
+    def test_the_default_is_yr_at_trondheim_sentrum(self):
+        data, stale, error = source.get_weather()
+        self.assertFalse(stale)
+        self.assertIsNone(error)
+        self.met.assert_called_once()
+        place = self.met.call_args[0][0]
+        self.assertEqual(place["name"], "Trondheim")
+        self.assertAlmostEqual(place["latitude"], 63.4305)
+        self.assertEqual(data["service"], "met")
+        self.assertEqual(data["source"], "met.no")
+
+    def test_a_saved_service_and_place_are_used(self):
+        config.save({"service": "open-meteo", "place": "bergen"})
+        source.get_weather()
+        self.openmeteo.assert_called_once()
+        self.met.assert_not_called()
+        self.assertEqual(self.openmeteo.call_args[0][0]["name"], "Bergen")
+
+    def test_a_fresh_cache_is_served_without_the_network(self):
+        source.write_cache(payload())
+        data, stale, error = source.get_weather("Oslo", service="open-meteo")
         self.assertEqual(data["place"], "Oslo")
         self.assertFalse(stale)
         self.assertIsNone(error)
+        self.openmeteo.assert_not_called()
+        self.met.assert_not_called()
 
-    def test_force_refetches_over_a_fresh_cache(self):
-        with mock.patch.object(source, "read_cache", return_value=(payload(), fresh_stamp(10), 10.0)), \
-                mock.patch.object(source, "geocode", return_value=("Oslo", "Oslo, Norway", 59.9, 10.7)), \
-                mock.patch.object(source, "fetch_forecast", return_value=forecast()), \
-                mock.patch.object(source, "write_cache") as written:
-            data, stale, error = source.get_weather("Oslo", force=True)
-        self.assertEqual(data["place"], "Oslo")
-        self.assertFalse(stale)
-        written.assert_called_once()
+    def test_each_service_has_its_own_cache_entry(self):
+        source.write_cache(payload())                      # open-meteo, Oslo, just now
+        source.get_weather("Oslo", service="open-meteo")   # cached
+        self.openmeteo.assert_not_called()
+        source.get_weather("Oslo", service="met")          # different service: refetch
+        self.met.assert_called_once()
 
-    def test_a_different_place_refetches(self):
-        with mock.patch.object(source, "read_cache", return_value=(payload(), fresh_stamp(10), 10.0)), \
-                mock.patch.object(source, "geocode", return_value=("Bergen", "Vestland, Norway", 60.4, 5.3)), \
-                mock.patch.object(source, "fetch_forecast", return_value=forecast()), \
-                mock.patch.object(source, "write_cache"):
-            data, _, _ = source.get_weather("Bergen")
-        self.assertEqual(data["place"], "Bergen")
+    def test_force_refetches(self):
+        source.write_cache(payload())
+        source.get_weather("Oslo", force=True, service="open-meteo")
+        self.openmeteo.assert_called_once()
 
     def test_offline_serves_the_cache_marked_stale(self):
-        with mock.patch.object(source, "read_cache", return_value=(payload(), fresh_stamp(10), 10.0)):
-            data, stale, error = source.get_weather("Oslo", offline=True)
+        source.write_cache(payload())
+        data, stale, error = source.get_weather("Oslo", offline=True)
         self.assertEqual(data["place"], "Oslo")
         self.assertTrue(stale)
         self.assertIsNone(error)
 
     def test_offline_without_cache_reports_it(self):
-        with mock.patch.object(source, "read_cache", return_value=(None, None, None)):
-            data, stale, error = source.get_weather("Oslo", offline=True)
+        data, stale, error = source.get_weather(offline=True)
         self.assertIsNone(data)
         self.assertFalse(stale)
         self.assertEqual(error, "offline and nothing cached")
 
-    def test_failed_refresh_keeps_the_last_reading(self):
-        with mock.patch.object(source, "read_cache", return_value=(payload(), fresh_stamp(4000), 4000.0)), \
-                mock.patch.object(source, "geocode", side_effect=URLError("offline")), \
-                mock.patch.object(source, "write_cache"):
-            data, stale, error = source.get_weather("Oslo")
+    def test_a_failed_refresh_keeps_the_last_reading(self):
+        source.write_cache(payload())
+        self.met.side_effect = URLError("offline")
+        data, stale, error = source.get_weather(service="met")
         self.assertEqual(data["place"], "Oslo")
         self.assertTrue(stale)
         self.assertIn("offline", error)
 
     def test_no_cache_and_no_network_reports_the_reason(self):
-        with mock.patch.object(source, "read_cache", return_value=(None, None, None)), \
-                mock.patch.object(source, "geocode", side_effect=URLError("no route")):
-            data, stale, error = source.get_weather("Oslo")
+        self.met.side_effect = URLError("no route")
+        data, stale, error = source.get_weather()
         self.assertIsNone(data)
         self.assertFalse(stale)
         self.assertIn("no route", error)
 
     def test_unknown_place_says_so(self):
-        with mock.patch.object(source, "read_cache", return_value=(None, None, None)), \
-                mock.patch.object(source, "geocode", side_effect=LookupError("unknown place: Atlantis")):
-            data, _, error = source.get_weather("Atlantis")
+        self.met.side_effect = LookupError("unknown place: Atlantis")
+        data, _, error = source.get_weather("Atlantis")
         self.assertIsNone(data)
         self.assertEqual(error, "unknown place: Atlantis")
 
 
-class Cli(unittest.TestCase):
+class Cli(Isolated):
     def test_json_includes_stale_and_error_even_on_failure(self):
         with mock.patch.object(cli, "get_weather", return_value=(None, False, "no data")), \
                 mock.patch("builtins.print") as printed:
             self.assertEqual(cli.main(["--json"]), 0)
         out = json.loads(printed.call_args[0][0])
-        self.assertEqual(out["place"], "Oslo")
+        self.assertEqual(out["place"], "trondheim")
         self.assertFalse(out["stale"])
         self.assertEqual(out["error"], "no data")
 
@@ -236,6 +256,27 @@ class Cli(unittest.TestCase):
                 mock.patch("builtins.print"):
             cli.main(["--json", "--interval", "5"])
         self.assertEqual(get.call_args.kwargs["ttl"], 60)
+
+    def test_options_report_the_defaults(self):
+        with mock.patch("builtins.print") as printed:
+            self.assertEqual(cli.main(["--options"]), 0)
+        options = json.loads(printed.call_args[0][0])
+        self.assertEqual(options["service"]["key"], "met")
+        self.assertEqual(options["service"]["label"], "yr.no (MET Norway)")
+        self.assertEqual(options["place"]["key"], "trondheim")
+        self.assertEqual(options["place"]["name"], "Trondheim")
+        self.assertEqual([p["key"] for p in options["places"]][0], "trondheim")
+
+    def test_set_place_saves_the_choice(self):
+        with mock.patch("builtins.print") as printed:
+            self.assertEqual(cli.main(["--set-place", "tromso"]), 0)
+        self.assertEqual(config.load()["place"], "tromso")
+        self.assertEqual(json.loads(printed.call_args[0][0])["place"]["key"], "tromso")
+
+    def test_set_service_saves_the_choice(self):
+        with mock.patch("builtins.print"):
+            cli.main(["--set-service", "open-meteo"])
+        self.assertEqual(config.load()["service"], "open-meteo")
 
 
 if __name__ == "__main__":

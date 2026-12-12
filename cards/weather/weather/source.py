@@ -1,9 +1,8 @@
-"""Open-Meteo fetcher with an on-disk cache.
+"""Pick the configured service and place, fetch, and keep one cached reading on disk.
 
-Open-Meteo needs no key: the free endpoint is for non-commercial use with attribution
-("Weather data by Open-Meteo.com", CC BY 4.0). Its model refreshes about every fifteen
-minutes, so a ten-minute cache keeps the card current without spending requests; the
-panel re-runs every 30 s and is served from that cache.
+The card asks for the default; the options panel and the CLI pass a service or a place
+explicitly. Every service costs requests, so a reading is reused for ten minutes and a
+refused refresh keeps the last good one, marked stale, rather than blanking the card.
 """
 
 from __future__ import annotations
@@ -11,72 +10,19 @@ from __future__ import annotations
 import json
 import os
 import urllib.error
-import urllib.parse
-import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from weather.models import build_payload
+from weather import config, met, openmeteo
 
-FORECAST_URL = "https://api.open-meteo.com/v1/forecast"
-GEOCODE_URL = "https://geocoding-api.open-meteo.com/v1/search"
 DEFAULT_TTL = 600
-USER_AGENT = "desktop-cards-weather/0.1"
-
-CURRENT_FIELDS = (
-    "temperature_2m,apparent_temperature,relative_humidity_2m,"
-    "wind_speed_10m,weather_code,is_day"
-)
-DAILY_FIELDS = "weather_code,temperature_2m_max,temperature_2m_min,sunrise,sunset"
+PROVIDERS = {"met": met.fetch, "open-meteo": openmeteo.fetch}
 
 
 def cache_path() -> Path:
     base = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
     return base / "weather" / "cache.json"
-
-
-def _get_json(url: str, timeout: float) -> Any:
-    request = urllib.request.Request(
-        url, headers={"User-Agent": USER_AGENT, "Accept": "application/json"}
-    )
-    with urllib.request.urlopen(request, timeout=timeout) as response:
-        return json.loads(response.read().decode("utf-8"))
-
-
-def geocode(place: str, timeout: float = 20.0) -> tuple[str, str, float, float]:
-    """(name, region, latitude, longitude) for a place name, or LookupError if it is unknown."""
-    query = urllib.parse.urlencode(
-        {"name": place, "count": 1, "language": "en", "format": "json"}
-    )
-    payload = _get_json(f"{GEOCODE_URL}?{query}", timeout)
-    hits = payload.get("results") or []
-    if not hits:
-        raise LookupError(f"unknown place: {place}")
-    hit = hits[0]
-    region = ", ".join(bit for bit in (hit.get("admin1"), hit.get("country")) if bit)
-    return (
-        hit.get("name") or place,
-        region,
-        float(hit["latitude"]),
-        float(hit["longitude"]),
-    )
-
-
-def fetch_forecast(
-    latitude: float, longitude: float, days: int, timeout: float = 20.0
-) -> dict[str, Any]:
-    query = urllib.parse.urlencode(
-        {
-            "latitude": latitude,
-            "longitude": longitude,
-            "current": CURRENT_FIELDS,
-            "daily": DAILY_FIELDS,
-            "timezone": "auto",  # the place's own clock, so no time-zone maths in QML
-            "forecast_days": max(1, days),
-        }
-    )
-    return _get_json(f"{FORECAST_URL}?{query}", timeout)
 
 
 def write_cache(payload: dict[str, Any]) -> None:
@@ -86,10 +32,7 @@ def write_cache(payload: dict[str, Any]) -> None:
         tmp = path.with_suffix(".tmp")
         tmp.write_text(
             json.dumps(
-                {
-                    "fetched_at": datetime.now(timezone.utc).isoformat(),
-                    "payload": payload,
-                },
+                {"fetched_at": datetime.now(timezone.utc).isoformat(), "payload": payload},
                 indent=2,
             ),
             encoding="utf-8",
@@ -125,38 +68,43 @@ def read_cache() -> tuple[dict[str, Any] | None, str | None, float | None]:
 
 
 def get_weather(
-    place: str = "Oslo",
+    place: str | None = None,
     days: int = 5,
     ttl: int = DEFAULT_TTL,
     force: bool = False,
     offline: bool = False,
+    service: str | None = None,
 ) -> tuple[dict[str, Any] | None, bool, str | None]:
-    """(payload, stale, error), never raising for weather or network trouble.
+    """(payload, stale, error), never raising for weather, network or configuration trouble."""
+    options = config.load()
+    service_key = service or options["service"]
+    reference = (place or options["place"]).strip() or config.DEFAULT["place"]
 
-    A cached reading is always better than a blank card: when a refresh fails, the last
-    reading comes back marked stale with the reason, and the card shows both.
-    """
     cached, _fetched_at, age = read_cache()
-    same_place = bool(cached) and (cached.get("place") or "").casefold() == place.casefold()
+    same_reading = (
+        bool(cached)
+        and cached.get("service") == service_key
+        and cached.get("place_key") == reference.casefold()
+    )
 
     if offline:
         if cached:
             return {**cached, "stale": True, "error": None}, True, None
         return None, False, "offline and nothing cached"
 
-    if same_place and not force and age is not None and age < ttl:
+    if same_reading and not force and age is not None and age < ttl:
         return {**cached, "stale": False, "error": None}, False, None
 
     try:
-        label, region, latitude, longitude = geocode(place)
-        raw = fetch_forecast(latitude, longitude, days)
-        payload = build_payload(
-            raw,
-            place=label,
-            region=region,
-            latitude=latitude,
-            longitude=longitude,
-            limit=days,
+        entry = config.service(service_key)
+        resolved = config.resolve_place(reference)
+        payload = PROVIDERS[service_key](resolved, days)
+        payload.update(
+            {
+                "service": service_key,
+                "source": entry["source"],
+                "place_key": reference.casefold(),
+            }
         )
         write_cache(payload)
         return payload, False, None
@@ -167,9 +115,34 @@ def get_weather(
         json.JSONDecodeError,
         LookupError,
         KeyError,
+        TypeError,
         ValueError,
     ) as exc:
         message = str(exc) or exc.__class__.__name__
         if cached:
             return {**cached, "stale": True, "error": message}, True, message
         return None, False, message
+
+
+def options_payload() -> dict[str, Any]:
+    """What the options panel shows: the choices, and what is selected right now."""
+    current = config.load()
+    chosen_place = config.curated_place(current["place"]) or {
+        "key": current["place"],
+        "name": current["place"],
+        "region": "",
+    }
+    return {
+        "service": config.service(current["service"]),
+        "place": {
+            "key": chosen_place.get("key"),
+            "name": chosen_place.get("name"),
+            "region": chosen_place.get("region", ""),
+        },
+        "services": [dict(entry) for entry in config.SERVICES],
+        "places": [
+            {"key": place["key"], "name": place["name"], "region": place["region"]}
+            for place in config.PLACES
+        ],
+        "defaults": dict(config.DEFAULT),
+    }

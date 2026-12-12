@@ -3,7 +3,7 @@ import QtQuick.Layouts
 import Quickshell
 import "../../common"
 
-// Current weather and a five-day strip (data: `python3 -m weather --json`, Open-Meteo, no key).
+// Current weather and a five-day strip (data: `python3 -m weather --json`, yr.no by default).
 // The producer does every number and every time, so this file only lays text out and never
 // parses a date or formats a reading.
 CardFrame {
@@ -16,13 +16,18 @@ CardFrame {
     readonly property string failure: info && info.error ? info.error : src.error
     readonly property bool stale: !!(info && info.stale)
 
+    // The options panel calls this after a new service or place is saved.
+    function reload(): void {
+        src.refresh()
+    }
+
     // Five equal columns across the frame's inner width, so the strip fits the stack instead of
     // inventing a width of its own. The readout is the theme's title size scaled up, not a new size.
     readonly property real dayWidth: (width - 2 * Theme.pad) / 5
 
     title: "Weather"
     hint: info ? (info.place || "") : ""
-    source: "open-meteo.com"
+    source: info && info.source ? info.source : ""
     updated: info && info.updated ? "updated " + info.updated : ""
     visible: info !== null || failure !== ""
 

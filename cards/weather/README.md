@@ -2,10 +2,14 @@
 
 Current conditions and a five-day strip for the Omarchy Quickshell stack, as a CLI and as one card.
 
-Data comes from [Open-Meteo](https://open-meteo.com/), which needs **no API key**: the free endpoint is for
-non-commercial use and asks for attribution — *Weather data by Open-Meteo.com*, CC BY 4.0, which is what the card's
-footer and this file carry. Its model refreshes about every fifteen minutes, so the snapshot is cached for **ten
+Data comes from [MET Norway](https://api.met.no/) (**yr.no**) by default, with
+[Open-Meteo](https://open-meteo.com/) as the alternative. Neither needs an API key. MET asks for an identifying
+`User-Agent` with a contact address (the producer sends one) and does not allow the Yr name or logo, which is why the
+card's footer says `met.no`. Both models refresh every ten to fifteen minutes, so a reading is cached for **ten
 minutes**; the panel re-runs every thirty seconds and is served from that cache.
+
+The place is **Trondheim** unless you choose another one. Five Norwegian places are curated with their coordinates and
+time zone, so the first run needs no geocoder; a free-form `--place` is still looked up by Open-Meteo's geocoder.
 
 ## Usage
 
@@ -14,13 +18,19 @@ weather                       # Plain text, current reading and the strip
 weather --json                # Machine-readable JSON (Quickshell, Waybar)
 weather --offline             # Cached reading only, no network
 weather --force               # Bypass the cache and refetch
-weather --place Bergen        # Any place the Open-Meteo geocoder knows (default: Oslo)
+weather --service open-meteo  # Read from the other service, without saving it
+weather --place Bergen        # Another curated place, or anything the geocoder knows
 weather --days 3              # Shorter strip
+
+weather --options             # The choices and the current selection, as JSON (the panel)
+weather --set-service met     # Save the service to use from now on
+weather --set-place oslo      # Save the place to use from now on
 ```
 
 `--json` prints everything the card reads, already formatted for display: temperatures as whole degrees, times as
-`HH:MM` in the place's own zone (the request asks for `timezone=auto`), weather codes as words, and `updated` as the
-observation time the model reported — not the time of the run, so the card never claims fresher data than exists.
+`HH:MM` in the place's own zone (MET reports UTC, Open-Meteo is asked for `timezone=auto`), weather codes as words,
+`source` as the attribution the footer shows, and `updated` as the observation time the model reported — not the
+time of the run, so the card never claims fresher data than exists.
 `stale` is true when the reading came from the cache because a refresh failed; `error` carries the reason in that
 case. A place the geocoder does not know, a network failure and a malformed response are all reported the same way,
 and the last good reading is preferred over a blank card.
@@ -28,15 +38,29 @@ and the last good reading is preferred over a blank card.
 ## Card
 
 `WeatherCard.qml` is one card of the desktop-cards stack (see the repository README): a `CardFrame` whose content is
-one readout line (temperature, condition, feels-like), a details line (wind, humidity, today's high/low and
-sunrise–sunset), and a five-column strip with fixed column widths so the digits line up. It uses `JsonSource` on a
-30-second timer and only the shared `Theme` measurements and palette. With no reading and no error it sets
-`visible: false`, so the stack closes the gap instead of showing an empty frame.
+one readout line (temperature, condition, feels-like), a details line (wind, humidity, sunrise–sunset), and a
+five-column strip with fixed column widths so the digits line up. It uses `JsonSource` on a 30-second timer and only
+the shared `Theme` measurements and palette. With no reading and no error it sets `visible: false`, so the stack
+closes the gap instead of showing an empty frame.
+
+## Options
+
+`SUPER + ALT + W` opens `OptionsPanel.qml`, a focused layer-shell window at the top of the screen (or toggle it with
+`qs -p <this checkout> ipc call cards options`, close it with `closeOptions`). It lists the services and the places,
+highlights the current choices, and applies a click at once: the producer saves the choice to
+`$XDG_CONFIG_HOME/desktop-cards/weather.json` and the card refetches. Escape closes the panel — while it is open it
+holds the keyboard, because that is what a dialog is for.
+
+The saved file is small enough to edit by hand:
+
+```json
+{"service": "met", "place": "trondheim"}
+```
 
 ### Layout
 
 ```
-Weather                          Oslo
+Weather                         Trondheim
  -1°  Partly cloudy
       feels -4°            stale
 wind 3 km/h  humidity 80%  H 0°  L -6°  09:09–15:11
@@ -50,7 +74,8 @@ Cloudy  Snow   Snow   Drizzle Drizzle
 - **`short` words** (`Cloudy`, `Snow`, `Drizzle`) are what fit a fifth of the card; the full wording is in
   `condition` for the terminal and any wider use.
 - **Sunrise–sunset** appears only when the day has one: polar day and night leave it empty rather than inventing a
-  clock.
+  clock. MET's forecast has no daylight window, so it is computed locally (NOAA's equations) from the place's
+  coordinates and zone.
 - **`updated HH:MM`** is the model's observation time, and a cached reading also shows `stale` in the theme's yellow.
 
 ## Wiring
@@ -68,6 +93,7 @@ Standard library only, no new dependency, and the network is stubbed throughout:
 (cd cards/weather && PYTHONPATH=. python3 -m unittest discover -s tests -v)   # just this card
 ```
 
-They cover the WMO wording (including an unknown code), the time and weekday formatting, the payload built from a
-recorded response, the text renderer, every cache branch (fresh, forced, offline, failed refresh, corrupt cache) and
-a contract test that the QML only reads fields the producer's JSON actually contains.
+They cover the WMO and MET symbol wording (including unknown codes), the time and weekday formatting, the payloads
+built from recorded responses, the text renderer, the daylight calculation against known Oslo times and polar night,
+the options store, both services' dispatch, every cache branch (fresh, forced, offline, failed refresh, corrupt
+cache) and a contract test that the QML only reads fields the producer's JSON actually contains.
