@@ -6,17 +6,21 @@ import Quickshell.Wayland
 import "common"
 import "cards/tuitype"
 import "cards/launch-watch"
+import "cards/weather"
 import "cards/ai-usage"
 import "cards/theme"
 
 // All desktop cards in ONE layer-shell surface at the bottom right, below the windows: a single ColumnLayout, so the
 // cards stack by their own content height and can never overlap or leave gaps. Top to bottom:
-// theme, tuitype, launch-watch, ai-usage. SUPER+U peeks (raises the stack above the windows); a double-tap hides or shows it:
+// theme, tuitype, launch-watch, weather, ai-usage. SUPER+U peeks (raises the stack above the windows); a double-tap hides or shows it:
 //   qs -p <this directory> ipc call cards peek|unpeek|toggle|hide|show
 ShellRoot {
     id: root
 
     property double lastPeekAt: 0
+
+    // The weather card's options panel: SUPER + ALT + W toggles it, Escape (or the same binding) closes it.
+    property bool optionsOpen: false
 
     IpcHandler {
         target: "cards"
@@ -53,6 +57,14 @@ ShellRoot {
         function show(): void {
             Theme.hidden = false
         }
+
+        function options(): void {
+            root.optionsOpen = !root.optionsOpen
+        }
+
+        function closeOptions(): void {
+            root.optionsOpen = false
+        }
     }
 
     PanelWindow {
@@ -85,7 +97,15 @@ ShellRoot {
             ThemeCard {}
             TuitypeCard {}
             LaunchWatchCard {}
+            WeatherCard { id: weatherCard }
             AiUsageCard {}
         }
+    }
+
+    // Above the stack, its own surface: opening it must not resize the cards or take their focus.
+    OptionsPanel {
+        open: root.optionsOpen
+        onClosed: root.optionsOpen = false
+        onApplied: weatherCard.reload()
     }
 }

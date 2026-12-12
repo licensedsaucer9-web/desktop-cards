@@ -10,6 +10,7 @@ across a restart).
 | `cards/theme` | current Omarchy theme name, creator, and time to the next rotation (SUPER+ALT+T cycles theme) | `python3 -m theme_card --json` |
 | `cards/tuitype` | current book, progress, last speed, sync state | `tuitype status --json` (the [tuitype](https://github.com/licensedsaucer9-web/tuitype) repo; SUPER+SHIFT+U brings its typing window forward) |
 | `cards/launch-watch` | upcoming rocket launches, Oslo time | `python3 -m launch_watch --json` (Launch Library 2, cached) |
+| `cards/weather` | current conditions and a five-day strip, with options | `python3 -m weather --json` (yr.no or Open-Meteo, no API key, cached; `SUPER + ALT + W` for options) |
 | `cards/ai-usage` | remaining plan quota per AI provider (Claude, Codex, Grok, AGY, Freebuff) | `python3 -m ai_usage --json` |
 
 ## One stack, no hardcoded spacing
@@ -21,7 +22,7 @@ The shared measurements (width, margins, gap, padding, fonts) and the palette (r
 `common/Theme.qml`, so a card cannot drift from the others.
 
 ```
-shell.qml            the stack: theme, tuitype, launch-watch, ai-usage; IPC target "cards" (peek / unpeek / toggle)
+shell.qml            the stack: theme, tuitype, launch-watch, weather, ai-usage; IPC target "cards" (peek / unpeek / toggle / options)
 common/              Theme.qml (palette + measurements), CardFrame.qml (frame, header, "source" bottom
                      left, "updated" line bottom right), JsonSource.qml (runs a command that prints JSON,
                      on a timer), qml_contract.py
@@ -44,12 +45,13 @@ test.sh              every card's tests the same way, then qmllint
 quickshell -d -n -p ~/src/desktop-cards/shell.qml           # start (autostart.lua does this at login)
 qs -p ~/src/desktop-cards ipc call cards peek               # unpeek / toggle / hide / show likewise (SUPER+U is bound to peek/unpeek;
                                                             # a double-tap is two peeks within 350 ms)
+qs -p ~/src/desktop-cards ipc call cards options            # weather options panel (SUPER+ALT+W); closeOptions closes it
 qs -p ~/src/desktop-cards kill                              # stop (never pkill -f)
 ```
 
 Hyprland wiring (`~/.config/hypr`): `autostart.lua` runs the `quickshell` line above; `bindings.lua` binds SUPER+U
-(`o.bind_hold`) to the `peek` and `unpeek` calls. The CLIs `~/.local/bin/ai-usage` and `launch-watch` put
-`cards/<name>` on `PYTHONPATH`.
+(`o.bind_hold`) to the `peek` and `unpeek` calls, and SUPER+ALT+W (`o.bind`) to the weather card's `options` call.
+The CLIs `~/.local/bin/ai-usage` and `launch-watch` put `cards/<name>` on `PYTHONPATH`.
 
 ### Not in this repository
 
@@ -62,6 +64,9 @@ recreated by `~/.local/share/omarchy-dark-themes/ensure.sh`, which installs only
   run by the user units `omarchy-theme-rotate.timer` / `.service` with `OnActiveSec=2h`. It restarts the timer at
   the start of every run, which is what makes SUPER+ALT+T reset the countdown to a full two hours; without that
   line a manual cycle would leave the old deadline in place.
+- `~/.config/hypr/bindings.lua` is not versioned either, so the desktop shortcuts it carries live only on this
+  machine: `SUPER + U` (peek the stack), `SUPER + SHIFT + U` (tuitype), `SUPER + ALT + W` (weather options) and
+  `SUPER + ALT + T` below. The file is otherwise a set of one-line `o.bind(...)` calls to copy back after a rebuild.
 - `~/.config/hypr/bindings.lua` binds `SUPER + ALT + T` to
   `systemctl --user start --no-block omarchy-theme-rotate.service`. Because the shortcut starts the service, the
   script sees `INVOCATION_ID` set and cannot distinguish a keypress from a scheduled run — hence the unconditional
