@@ -200,6 +200,41 @@ class Config(Isolated):
         path.write_text('{"service": []}', encoding="utf-8")
         self.assertEqual(config.load()["service"], "met")
 
+    def test_a_saved_place_with_a_blank_name_does_not_crash_the_lookup(self):
+        path = config.config_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"place": "a", "places": {"a": {"name": "   ", "latitude": 1, "longitude": 1}}}),
+                        encoding="utf-8")
+        self.assertEqual(config.curated_place("a")["name"], "?")
+
+
+class WrongShape(Isolated):
+    """Valid JSON that is not the object the parser expects is a failed request like any other."""
+
+    def test_a_forecast_that_is_not_an_object_backs_off(self):
+        with mock.patch.object(net, "get", return_value=(b"[]", {})) as get:
+            for service in ("met", "open-meteo"):
+                with self.subTest(service=service):
+                    get.reset_mock()
+                    for _poll in range(5):
+                        data, _stale, error = source.get_weather(service=service)
+                    self.assertIsNone(data)
+                    self.assertTrue(error)
+                    self.assertEqual(get.call_count, 1)
+
+    def test_a_malformed_geolocation_answer_falls_back(self):
+        config.select_place(config.AUTO)
+        answer = b'{"success": true, "city": "X", "latitude": 1, "longitude": 1, "timezone": "UTC"}'
+        with mock.patch.object(geoip.net, "get", return_value=(answer, {})), \
+                mock.patch.object(source, "PROVIDERS", {"met": mock.MagicMock(return_value=(payload(), {}))}):
+            data, _stale, _error = source.get_weather()
+        self.assertTrue(data["auto"]["fallback"])
+
+    def test_place_search_reports_an_answer_of_the_wrong_shape(self):
+        with mock.patch.object(net, "get", return_value=(b"[]", {})), mock.patch("builtins.print") as printed:
+            cli.main(["--search-place", "Oslo"])
+        self.assertTrue(json.loads(printed.call_args[0][0])["error"])
+
 
 if __name__ == "__main__":
     unittest.main()

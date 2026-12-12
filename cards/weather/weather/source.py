@@ -33,6 +33,7 @@ NETWORK_TROUBLE = (
     KeyError,
     TypeError,
     ValueError,
+    AttributeError,  # valid JSON of the wrong shape, e.g. a list where an object belongs
 )
 
 

@@ -10,7 +10,7 @@ from weather import config, net, openmeteo
 from weather.render import render
 from weather.source import get_weather, options_payload
 
-NETWORK_TROUBLE = (net.Failed, LookupError, urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError, ValueError)
+NETWORK_TROUBLE = (net.Failed, LookupError, urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError, ValueError, AttributeError)
 
 
 def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:

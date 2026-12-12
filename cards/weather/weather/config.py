@@ -100,7 +100,7 @@ def _record(value: Any) -> dict[str, Any] | None:
     except (KeyError, TypeError, ValueError):
         return None
     return {
-        "name": str(value.get("name") or "?"),
+        "name": str(value.get("name") or "").strip() or "?",
         "region": str(value.get("region") or ""),
         "latitude": latitude,
         "longitude": longitude,
