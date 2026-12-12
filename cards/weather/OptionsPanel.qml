@@ -5,10 +5,11 @@ import Quickshell.Io
 import Quickshell.Wayland
 import "../../common"
 
-// The weather card's options: which service to read from, and which place to show. A focused
-// layer-shell window at the top of the screen (SUPER + ALT + W, or `ipc call cards options`), so it
-// takes the keyboard while it is open; Escape closes it. A choice is written straight to the
-// producer's config file and the card refetches, so there is no separate Save step.
+// The weather card's options: which service to read from, and which place to show (curated, found
+// by search, or Automatic = this connection's IP location). A focused layer-shell window at the top
+// of the screen (SUPER + ALT + W, or `ipc call cards options`), so it takes the keyboard while it is
+// open; Escape closes it. A choice is written straight to the producer's config file and the card
+// refetches, so there is no separate Save step. A failed save is shown and the choices stay put.
 PanelWindow {
     id: panel
 
@@ -23,6 +24,7 @@ PanelWindow {
     property var results: []
     property bool searching: false
     property string searched: ""
+    property string saveError: ""
 
     // Never assign `open`: shell.qml binds it to root.optionsOpen, and assigning would break that
     // binding for good, leaving the panel deaf to the IPC after it was closed once.
@@ -32,7 +34,9 @@ PanelWindow {
 
     function choose(flag, key) {
         if (setter.running || key === "") return
-        setter.pending = flag + " '" + key + "'"
+        // Every interpolated word goes through quote(): a hand-edited config key must never become
+        // a second shell command.
+        setter.pending = flag + " " + panel.quote(String(key))
         setter.running = true
     }
 
@@ -87,13 +91,24 @@ PanelWindow {
         property string pending: ""
         command: ["bash", "-c", panel.base + pending]
         running: false
+        stderr: StdioCollector { id: setterError }
         stdout: StdioCollector {
             onStreamFinished: {
+                var parsed = null
                 try {
-                    src.value = JSON.parse(this.text)
+                    parsed = JSON.parse(this.text)
                 } catch (e) {
-                    src.refresh()
+                    parsed = null
                 }
+                if (!parsed || parsed.error || !parsed.services) {
+                    // The producer refused or could not write: say so and keep what is on screen,
+                    // instead of blanking the panel as if the choice had been saved.
+                    panel.saveError = parsed && parsed.error ? parsed.error
+                                                             : (setterError.text.trim() || "could not save the choice")
+                    return
+                }
+                panel.saveError = ""
+                src.value = parsed
                 panel.results = []
                 panel.searched = ""
                 panel.applied()
@@ -164,10 +179,15 @@ PanelWindow {
             }
 
             Text {
-                visible: !panel.ready && src.error !== ""
-                text: src.error
+                Layout.fillWidth: true
+                visible: panel.saveError !== "" || (!panel.ready && src.error !== "")
+                         || (panel.ready && panel.options.error)
+                text: panel.saveError !== "" ? panel.saveError
+                      : (!panel.ready && src.error !== "" ? src.error
+                         : (panel.options.error || ""))
                 color: Theme.red
                 font.pixelSize: Theme.fontMeta
+                elide: Text.ElideRight
             }
 
             Text {
@@ -220,6 +240,33 @@ PanelWindow {
             Flow {
                 Layout.fillWidth: true
                 spacing: 6
+
+                // Automatic is offered next to the curated places, never as the default: choosing
+                // it asks the IP geolocation service once every few hours.
+                Rectangle {
+                    readonly property bool chosen: panel.ready && panel.options.auto.selected
+                    implicitWidth: autoText.implicitWidth + 2 * 8
+                    implicitHeight: autoText.implicitHeight + 2 * 4
+                    radius: 6
+                    color: chosen ? Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, 0.18)
+                                  : Theme.fg(0.04)
+                    border.width: 1
+                    border.color: chosen ? Theme.accent : Theme.borderColor
+
+                    Text {
+                        id: autoText
+                        anchors.centerIn: parent
+                        text: panel.ready && panel.options.auto.name
+                              ? "Automatic (" + panel.options.auto.name + ")" : "Automatic"
+                        color: chosen ? Theme.accent : Theme.fg(0.80)
+                        font.pixelSize: Theme.fontBody
+                    }
+                    MouseArea {
+                        anchors.fill: parent
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: panel.choose("--set-place", "auto")
+                    }
+                }
 
                 Repeater {
                     model: panel.ready ? panel.options.places : []

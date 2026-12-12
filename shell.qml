@@ -14,6 +14,8 @@ import "cards/theme"
 // cards stack by their own content height and can never overlap or leave gaps. Top to bottom:
 // theme, tuitype, launch-watch, weather, ai-usage. SUPER+U peeks (raises the stack above the windows); a double-tap hides or shows it:
 //   qs -p <this directory> ipc call cards peek|unpeek|toggle|hide|show
+// SUPER+ALT+W opens the weather options panel; the same surface answers to:
+//   qs -p <this directory> ipc call cards options|closeOptions
 ShellRoot {
     id: root
 

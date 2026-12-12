@@ -4,15 +4,15 @@ from __future__ import annotations
 
 import json
 import urllib.parse
-import urllib.request
 from typing import Any
 
+from weather import net
 from weather.models import build_payload
 
 FORECAST_URL = "https://api.open-meteo.com/v1/forecast"
 GEOCODE_URL = "https://geocoding-api.open-meteo.com/v1/search"
 GEOCODE_ID_URL = "https://geocoding-api.open-meteo.com/v1/get"
-USER_AGENT = "desktop-cards-weather/0.1"
+USER_AGENT = "desktop-cards-weather/1.0"
 
 CURRENT_FIELDS = (
     "temperature_2m,apparent_temperature,relative_humidity_2m,"
@@ -22,11 +22,8 @@ DAILY_FIELDS = "weather_code,temperature_2m_max,temperature_2m_min,sunrise,sunse
 
 
 def _get_json(url: str, timeout: float) -> Any:
-    request = urllib.request.Request(
-        url, headers={"User-Agent": USER_AGENT, "Accept": "application/json"}
-    )
-    with urllib.request.urlopen(request, timeout=timeout) as response:
-        return json.loads(response.read().decode("utf-8"))
+    body, _meta = net.get(url, {"User-Agent": USER_AGENT, "Accept": "application/json"}, timeout)
+    return json.loads(body.decode("utf-8"))
 
 
 def _place(hit: dict[str, Any]) -> dict[str, Any]:
@@ -69,7 +66,13 @@ def geocode(place: str, timeout: float = 20.0) -> tuple[str, str, float, float, 
     return (hit["name"] or place, hit["region"], hit["latitude"], hit["longitude"], hit["timezone"])
 
 
-def fetch(place: dict[str, Any], days: int = 5, timeout: float = 20.0) -> dict[str, Any]:
+def fetch(
+    place: dict[str, Any],
+    days: int = 5,
+    timeout: float = 20.0,
+    conditional: dict[str, Any] | None = None,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """(payload, headers) for this place; Open-Meteo sends no caching headers worth keeping."""
     query = urllib.parse.urlencode(
         {
             "latitude": place["latitude"],
@@ -90,5 +93,5 @@ def fetch(place: dict[str, Any], days: int = 5, timeout: float = 20.0) -> dict[s
         limit=days,
     )
     payload["service"] = "open-meteo"
-    payload["source"] = "open-meteo.com"
-    return payload
+    payload["source"] = "Data from Open-Meteo"
+    return payload, {}

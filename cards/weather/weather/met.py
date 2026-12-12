@@ -1,28 +1,37 @@
 """MET Norway's Locationforecast — the data behind yr.no — in the card's payload shape.
 
-MET's terms ask every client to identify itself with a contact in the User-Agent and to
-respect their caching headers; the card's ten-minute cache is well inside both. Times come
-back in UTC, so they are converted to the place's zone here and the QML never sees a `Z`.
+MET's terms ask every client to identify itself with a contact in the User-Agent, to honour their
+caching headers, and not to refetch before they say the data is stale; the cache module enforces
+the last two, and the User-Agent names this card plus whatever contact `WEATHER_CONTACT` holds. The
+compact response has no apparent temperature and no daylight window, so the first is computed from
+temperature, wind and humidity (the Australian BoM formula) and the second from the sun's position.
+Times come back in UTC, so they are converted here and the QML never sees a `Z`.
 """
 
 from __future__ import annotations
 
 import json
+import math
+import os
 import urllib.parse
-import urllib.request
-from datetime import datetime, time
+from datetime import datetime
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from weather import sun
+from weather import net, sun
 from weather.models import WEEKDAYS
 
 FORECAST_URL = "https://api.met.no/weatherapi/locationforecast/2.0/compact"
-# The address is what MET asks for: an app name plus somewhere they can reach a person.
-USER_AGENT = "desktop-cards-weather/0.1 (https://github.com/licensedsaucer9-web/desktop-cards)"
+
+# MET wants an app name plus somewhere a person can be reached. The repository is private, so a
+# GitHub URL would not be a contact: set WEATHER_CONTACT to the address you want MET to write to.
+APP = "desktop-cards-weather/1.0"
+CONTACT = os.environ.get("WEATHER_CONTACT", "").strip()
+USER_AGENT = f"{APP} (contact: {CONTACT})" if CONTACT else APP
 
 # MET symbol_code stems -> (short word for the strip, full text). The _day/_night/_polartwilight
-# suffix is stripped before the lookup, so one entry covers all three.
+# suffix is stripped before the lookup, so one entry covers all three. The list is the complete set
+# MET documents; `SYMBOL_STEMS` below is the same keys, which the tests walk to prove it.
 SYMBOLS: dict[str, tuple[str, str]] = {
     "clearsky": ("Clear", "Clear sky"),
     "fair": ("Fair", "Fair"),
@@ -30,36 +39,44 @@ SYMBOLS: dict[str, tuple[str, str]] = {
     "cloudy": ("Cloudy", "Cloudy"),
     "fog": ("Fog", "Fog"),
     "lightrain": ("Rain", "Light rain"),
-    "rain": ("Rain", "Rain"),
-    "heavyrain": ("Rain", "Heavy rain"),
     "lightrainshowers": ("Showers", "Light showers"),
+    "rain": ("Rain", "Rain"),
     "rainshowers": ("Showers", "Showers"),
+    "heavyrain": ("Rain", "Heavy rain"),
     "heavyrainshowers": ("Showers", "Heavy showers"),
     "lightrainandthunder": ("Storm", "Light rain and thunder"),
-    "rainandthunder": ("Storm", "Rain and thunder"),
-    "heavyrainandthunder": ("Storm", "Heavy rain and thunder"),
     "lightrainshowersandthunder": ("Storm", "Light showers and thunder"),
+    "rainandthunder": ("Storm", "Rain and thunder"),
     "rainshowersandthunder": ("Storm", "Showers and thunder"),
+    "heavyrainandthunder": ("Storm", "Heavy rain and thunder"),
     "heavyrainshowersandthunder": ("Storm", "Heavy showers and thunder"),
     "lightsleet": ("Sleet", "Light sleet"),
-    "sleet": ("Sleet", "Sleet"),
-    "heavysleet": ("Sleet", "Heavy sleet"),
     "lightsleetshowers": ("Sleet", "Light sleet showers"),
+    "sleet": ("Sleet", "Sleet"),
     "sleetshowers": ("Sleet", "Sleet showers"),
+    "heavysleet": ("Sleet", "Heavy sleet"),
     "heavysleetshowers": ("Sleet", "Heavy sleet showers"),
     "lightsleetandthunder": ("Storm", "Light sleet and thunder"),
+    "lightsleetshowersandthunder": ("Storm", "Light sleet showers and thunder"),
     "sleetandthunder": ("Storm", "Sleet and thunder"),
+    "sleetshowersandthunder": ("Storm", "Sleet showers and thunder"),
     "heavysleetandthunder": ("Storm", "Heavy sleet and thunder"),
+    "heavysleetshowersandthunder": ("Storm", "Heavy sleet showers and thunder"),
     "lightsnow": ("Snow", "Light snow"),
-    "snow": ("Snow", "Snow"),
-    "heavysnow": ("Snow", "Heavy snow"),
     "lightsnowshowers": ("Snow", "Light snow showers"),
+    "snow": ("Snow", "Snow"),
     "snowshowers": ("Snow", "Snow showers"),
+    "heavysnow": ("Snow", "Heavy snow"),
     "heavysnowshowers": ("Snow", "Heavy snow showers"),
     "lightsnowandthunder": ("Storm", "Light snow and thunder"),
+    "lightsnowshowersandthunder": ("Storm", "Light snow showers and thunder"),
     "snowandthunder": ("Storm", "Snow and thunder"),
+    "snowshowersandthunder": ("Storm", "Snow showers and thunder"),
     "heavysnowandthunder": ("Storm", "Heavy snow and thunder"),
+    "heavysnowshowersandthunder": ("Storm", "Heavy snow showers and thunder"),
 }
+
+SYMBOL_STEMS = tuple(SYMBOLS)
 
 
 def describe_symbol(symbol: Any) -> tuple[str, str]:
@@ -68,6 +85,17 @@ def describe_symbol(symbol: Any) -> tuple[str, str]:
         return "—", "Unknown"
     stem = symbol.split("_", 1)[0]
     return SYMBOLS.get(stem, ("—", "Unknown"))
+
+
+def apparent_temperature(temperature_c: float, wind_ms: float, humidity: float) -> int:
+    """What the air feels like, from temperature, wind and humidity (Australian BoM formula).
+
+    The compact forecast carries no apparent temperature, and reporting the dry temperature as
+    "feels like" was simply false. This is the standard shade temperature including evaporative
+    cooling: e = RH/100 * 6.105 * exp(17.27 T / (237.7 + T)); AT = T + 0.33 e - 0.70 v - 4.00.
+    """
+    vapour = (humidity / 100.0) * 6.105 * math.exp(17.27 * temperature_c / (237.7 + temperature_c))
+    return round(temperature_c + 0.33 * vapour - 0.70 * wind_ms - 4.00)
 
 
 def is_daylight(symbol: Any) -> bool:
@@ -112,7 +140,8 @@ def build_payload(
     short, text = describe_symbol(symbol)
 
     temperature = _whole(details.get("air_temperature"))
-    feels = details.get("apparent_air_temperature")
+    wind_ms = float(details.get("wind_speed") or 0)
+    humidity = _whole(details.get("relative_humidity"))
 
     # One bucket per local day: the high and low cover every forecast entry that day, and the
     # condition is the one nearest midday, which is what "the weather that day" means to a reader.
@@ -158,18 +187,20 @@ def build_payload(
         "latitude": place.get("latitude"),
         "longitude": place.get("longitude"),
         "timezone": place.get("timezone") or "",
-        "updated": _parse(series[0]["time"]).astimezone(zone).strftime("%H:%M"),
+        # When the reading was fetched (the cache keeps this stamp), not the first forecast hour:
+        # the card must never claim fresher data than it has.
+        "updated": datetime.now(zone).strftime("%H:%M"),
         "stale": False,
         "error": None,
         "service": "met",
-        "source": "met.no",
+        "source": "Data from MET Norway",
         "current": {
             "temperature_c": temperature,
-            "feels_like_c": _whole(feels, temperature) if feels is not None else temperature,
+            "feels_like_c": apparent_temperature(float(details.get("air_temperature") or 0), wind_ms, humidity),
             "condition": text,
             "short": short,
-            "wind_kmh": _whole(float(details.get("wind_speed") or 0) * 3.6),
-            "humidity": _whole(details.get("relative_humidity")),
+            "wind_kmh": _whole(wind_ms * 3.6),
+            "humidity": humidity,
             "is_day": is_daylight(symbol),
         },
         "today": {
@@ -182,14 +213,20 @@ def build_payload(
     }
 
 
-def fetch(place: dict[str, Any], days: int = 5, timeout: float = 20.0) -> dict[str, Any]:
+def fetch(
+    place: dict[str, Any],
+    days: int = 5,
+    timeout: float = net.TIMEOUT,
+    conditional: dict[str, Any] | None = None,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """(payload, caching headers) for this place; raises net.NotModified on a 304."""
     query = urllib.parse.urlencode(
         {"lat": round(float(place["latitude"]), 4), "lon": round(float(place["longitude"]), 4)}
     )
-    request = urllib.request.Request(
+    body, meta = net.get(
         f"{FORECAST_URL}?{query}",
-        headers={"User-Agent": USER_AGENT, "Accept": "application/json"},
+        {"User-Agent": USER_AGENT, "Accept": "application/json"},
+        timeout,
+        conditional,
     )
-    with urllib.request.urlopen(request, timeout=timeout) as response:
-        raw = json.loads(response.read().decode("utf-8"))
-    return build_payload(raw, place, limit=days)
+    return build_payload(json.loads(body.decode("utf-8")), place, limit=days), meta

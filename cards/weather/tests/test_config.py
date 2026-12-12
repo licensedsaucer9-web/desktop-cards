@@ -1,4 +1,4 @@
-"""The options: defaults, what survives a round trip, and what the panel is told."""
+"""The options: defaults, what survives a round trip, Automatic, and unreadable files."""
 
 from __future__ import annotations
 
@@ -28,9 +28,20 @@ class Options(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
 
-    def test_defaults_are_yr_and_trondheim_sentrum(self):
+    def write_config(self, content: str | bytes) -> None:
+        path = config.config_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if isinstance(content, bytes):
+            path.write_bytes(content)
+        else:
+            path.write_text(content, encoding="utf-8")
+
+    def test_defaults_are_yr_and_trondheim_with_a_manual_place(self):
         loaded = config.load()
-        self.assertEqual((loaded["service"], loaded["place"], loaded["places"]), ("met", "trondheim", {}))
+        self.assertEqual((loaded["service"], loaded["place"]), ("met", "trondheim"))
+        self.assertEqual(loaded["manual"], "trondheim")
+        self.assertEqual(loaded["places"], {})
+        self.assertEqual(config.load_error(), "")
         entry = config.service("met")
         self.assertEqual(entry["label"], "yr.no (MET Norway)")
         place = config.curated_place("trondheim")
@@ -43,14 +54,26 @@ class Options(unittest.TestCase):
         self.assertEqual((loaded["service"], loaded["place"]), ("open-meteo", "oslo"))
 
     def test_an_unknown_service_falls_back_to_yr(self):
-        config.config_path().parent.mkdir(parents=True, exist_ok=True)
-        config.config_path().write_text(json.dumps({"service": "nope", "place": "oslo"}), encoding="utf-8")
+        self.write_config(json.dumps({"service": "nope", "place": "oslo"}))
         self.assertEqual(config.load()["service"], "met")
 
-    def test_a_corrupt_file_is_ignored(self):
-        config.config_path().parent.mkdir(parents=True, exist_ok=True)
-        config.config_path().write_text("}{", encoding="utf-8")
-        self.assertEqual(config.load(), config.DEFAULT)
+    def test_a_corrupt_file_falls_back_and_says_why(self):
+        self.write_config("}{")
+        self.assertEqual(config.load(), {**config.DEFAULT, "places": {}})
+        self.assertIn("JSON", config.load_error())
+
+    def test_a_non_utf8_file_does_not_raise(self):
+        self.write_config(b'{"place": "osl\xff"}')     # invalid UTF-8, as a hand edit can be
+        loaded = config.load()
+        self.assertEqual(loaded["place"], config.DEFAULT["place"])
+        self.assertIn("UTF-8", config.load_error())
+
+    def test_a_failed_save_is_reported_not_swallowed(self):
+        blocker = config.config_path().parent
+        blocker.parent.mkdir(parents=True, exist_ok=True)
+        blocker.write_text("not a directory", encoding="utf-8")   # mkdir of it must fail
+        with self.assertRaises(config.ConfigError):
+            config.save({"service": "open-meteo"})
 
     def test_a_searched_place_is_stored_and_selected(self):
         key = config.remember_place(
@@ -64,9 +87,9 @@ class Options(unittest.TestCase):
         )
         self.assertEqual(key, "ulaanbaatar")
         self.assertEqual(config.load()["place"], key)
+        self.assertEqual(config.load()["manual"], key)
         self.assertEqual(config.resolve_place(key)["latitude"], 47.90771)
         self.assertIn(key, [place["key"] for place in config.all_places()])
-        self.assertIn(key, [place["key"] for place in source.options_payload()["places"]])
 
     def test_picking_the_second_place_of_a_name_again_does_not_duplicate_it(self):
         france = {"name": "Paris", "region": "France", "latitude": 48.85, "longitude": 2.35}
@@ -75,6 +98,25 @@ class Options(unittest.TestCase):
         first = config.remember_place(texas)
         self.assertEqual(config.remember_place(texas), first)
         self.assertEqual(sorted(config.saved_places()), ["paris", "paris-2"])
+
+    def test_the_same_spot_with_new_wording_reuses_its_key(self):
+        first = {"name": "Lorenskog", "region": "Viken, Norway", "latitude": 59.93, "longitude": 10.95}
+        second = {"name": "Lorenskog", "region": "Akershus, Norway", "latitude": 59.9301, "longitude": 10.9502}
+        key = config.remember_place(first)
+        self.assertEqual(config.remember_place(second), key)
+        self.assertEqual(config.remember_place(second), key)          # still no -2, -3, -4
+        self.assertEqual(sorted(config.saved_places()), ["lorenskog"])
+        self.assertEqual(config.saved_places()[key]["region"], "Akershus, Norway")
+
+    def test_automatic_keeps_the_manual_place_for_the_way_back(self):
+        config.select_place("oslo")
+        config.select_place(config.AUTO)
+        loaded = config.load()
+        self.assertEqual(loaded["place"], config.AUTO)
+        self.assertEqual(loaded["manual"], "oslo")
+        config.select_place("bergen")
+        loaded = config.load()
+        self.assertEqual((loaded["place"], loaded["manual"]), ("bergen", "bergen"))
 
     def test_a_searched_place_survives_without_the_geocoder(self):
         config.remember_place(
@@ -87,9 +129,7 @@ class Options(unittest.TestCase):
         self.assertEqual(found["timezone"], "Europe/Oslo")
 
     def test_a_stored_record_without_coordinates_is_ignored(self):
-        path = config.config_path()
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps({"place": "broken", "places": {"broken": {"name": "Broken"}}}), encoding="utf-8")
+        self.write_config(json.dumps({"place": "broken", "places": {"broken": {"name": "Broken"}}}))
         self.assertEqual(config.saved_places(), {})
 
     def test_places_match_by_key_or_name(self):
@@ -103,6 +143,16 @@ class Options(unittest.TestCase):
         self.assertEqual([entry["key"] for entry in options["services"]], ["met", "open-meteo"])
         self.assertIn("trondheim", [place["key"] for place in options["places"]])
         self.assertEqual((options["defaults"]["service"], options["defaults"]["place"]), ("met", "trondheim"))
+        self.assertFalse(options["auto"]["selected"])
+        self.assertEqual(options["auto"]["key"], config.AUTO)
+        self.assertEqual(options["error"], "")
+
+    def test_the_panel_shows_automatic_as_selected(self):
+        config.select_place(config.AUTO)
+        options = source.options_payload()
+        self.assertTrue(options["auto"]["selected"])
+        self.assertEqual(options["place"]["key"], config.AUTO)
+        self.assertEqual(options["manual"], "trondheim")
 
 
 if __name__ == "__main__":

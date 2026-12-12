@@ -1,76 +1,90 @@
 """Pick the configured service and place, fetch, and keep one cached reading on disk.
 
 The card asks for the default; the options panel and the CLI pass a service or a place
-explicitly. Every service costs requests, so a reading is reused for ten minutes and a
-refused refresh keeps the last good one, marked stale, rather than blanking the card.
+explicitly. A reading is keyed by service, place and day count, so a failure for the newly chosen
+place can never show the previous place's weather. Freshness follows the provider's terms: MET's
+own `Expires` header and the regional TTL in `cache.py`; a failure records when another attempt is
+allowed, so a 429 or an outage does not turn into a request every thirty seconds.
 """
 
 from __future__ import annotations
 
 import json
-import os
 import urllib.error
 from datetime import datetime, timezone
-from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
-from weather import config, met, openmeteo
+from weather import cache, config, geoip, met, net, openmeteo
 
-DEFAULT_TTL = 600
 PROVIDERS = {"met": met.fetch, "open-meteo": openmeteo.fetch}
 
+# Kept for callers that want the old default; the real TTL is per service and place (cache.ttl_for).
+DEFAULT_TTL = cache.TTL["open-meteo"]["nordic"]
 
-def cache_path() -> Path:
-    base = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
-    return base / "weather" / "cache.json"
+NETWORK_TROUBLE = (
+    net.Failed,
+    urllib.error.URLError,
+    TimeoutError,
+    OSError,
+    json.JSONDecodeError,
+    LookupError,
+    KeyError,
+    TypeError,
+    ValueError,
+)
 
 
-def write_cache(payload: dict[str, Any]) -> None:
-    path = cache_path()
+def _auto_place(options: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+    """(place, what the header should say) for Automatic, falling back to the manual place."""
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_suffix(".tmp")
-        tmp.write_text(
-            json.dumps(
-                {"fetched_at": datetime.now(timezone.utc).isoformat(), "payload": payload},
-                indent=2,
-            ),
-            encoding="utf-8",
-        )
-        tmp.replace(path)
-    except OSError:
-        pass
+        place = geoip.locate()
+        return place, {"active": True, "fallback": False, "reason": None}
+    except NETWORK_TROUBLE as exc:
+        reason = str(exc) or exc.__class__.__name__
+        fallback = config.manual_place(options)
+        try:
+            place = config.resolve_place(fallback)
+        except NETWORK_TROUBLE:
+            place = config.resolve_place(config.DEFAULT["manual"])
+        return place, {"active": True, "fallback": True, "reason": reason}
 
 
-def _age_seconds(stamp: Any) -> float | None:
-    if not isinstance(stamp, str):
-        return None
+def _stamp_now(payload: dict[str, Any]) -> str:
+    """The fetch time as HH:MM where the place is, which is what `updated` now means."""
     try:
-        then = datetime.fromisoformat(stamp)
-    except ValueError:
-        return None
-    if then.tzinfo is None:
-        then = then.replace(tzinfo=timezone.utc)
-    return max(0.0, (datetime.now(timezone.utc) - then).total_seconds())
+        zone = ZoneInfo(payload.get("timezone") or "UTC")
+    except (KeyError, ValueError):
+        zone = timezone.utc
+    return datetime.now(zone).strftime("%H:%M")
 
 
-def read_cache() -> tuple[dict[str, Any] | None, str | None, float | None]:
-    """(payload, fetched_at, age) from disk, or (None, None, None) if unusable."""
-    try:
-        raw = json.loads(cache_path().read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return None, None, None
-    payload = raw.get("payload")
-    if not isinstance(payload, dict) or not payload.get("days"):
-        return None, None, None
-    fetched_at = raw.get("fetched_at")
-    return payload, fetched_at, _age_seconds(fetched_at)
+def _with_place(payload: dict[str, Any], place: dict[str, Any]) -> dict[str, Any]:
+    """The resolved place's name and coordinates, whichever reference asked for it."""
+    return {
+        **payload,
+        "place": place.get("name") or payload.get("place") or "",
+        "region": place.get("region") or payload.get("region") or "",
+        "latitude": place.get("latitude"),
+        "longitude": place.get("longitude"),
+        "timezone": place.get("timezone") or payload.get("timezone") or "",
+    }
+
+
+def _coords(place: dict[str, Any] | None, entry: dict[str, Any] | None) -> tuple[float, float]:
+    for source in (place, (entry or {}).get("payload")):
+        if isinstance(source, dict):
+            try:
+                return float(source["latitude"]), float(source["longitude"])
+            except (KeyError, TypeError, ValueError):
+                continue
+    return 63.4305, 10.3951  # Trondheim: only used to pick a backoff when nothing is known yet
 
 
 def get_weather(
     place: str | None = None,
     days: int = 5,
-    ttl: int = DEFAULT_TTL,
+    ttl: int | None = None,
     force: bool = False,
     offline: bool = False,
     service: str | None = None,
@@ -79,70 +93,123 @@ def get_weather(
     options = config.load()
     service_key = service or options["service"]
     reference = (place or options["place"]).strip() or config.DEFAULT["place"]
+    days = max(1, days)
 
-    cached, _fetched_at, age = read_cache()
-    same_reading = (
-        bool(cached)
-        and cached.get("service") == service_key
-        and cached.get("place_key") == reference.casefold()
-    )
+    auto_info: dict[str, Any] | None = None
+    place_error: str | None = None
+    resolved: dict[str, Any] | None = None
+
+    if reference == config.AUTO:
+        resolved, auto_info = _auto_place(options)
+        if auto_info.get("fallback"):
+            place_error = f"automatic location unavailable: {auto_info.get('reason')}"
+        place_ref = f"auto:{float(resolved['latitude']):.2f},{float(resolved['longitude']):.2f}"
+    else:
+        resolved = config.curated_place(reference)
+        place_ref = (resolved["key"] if resolved else reference).casefold()
+
+    entry_key = cache.key(service_key, place_ref, days)
+    entry = cache.read_entry(entry_key)
+
+    def serve(payload: dict[str, Any], stale: bool, error: str | None) -> tuple[dict[str, Any], bool, str | None]:
+        out = _with_place(payload, resolved) if resolved else dict(payload)
+        out["auto"] = auto_info or {"active": False, "fallback": False, "reason": None}
+        if error:
+            out["error"] = error
+        return {**out, "stale": stale}, stale, error
 
     if offline:
-        if cached:
-            return {**cached, "stale": True, "error": None}, True, None
-        return None, False, "offline and nothing cached"
+        if cache.has_payload(entry):
+            return serve(entry["payload"], True, entry.get("error"))
+        return None, False, "offline and nothing cached for this place"
 
-    if same_reading and not force and age is not None and age < ttl:
-        return {**cached, "stale": False, "error": None}, False, None
+    if entry and not force:
+        if cache.waiting(entry) > 0:
+            reason = entry.get("error") or "waiting before the next attempt"
+            if cache.has_payload(entry):
+                return serve(entry["payload"], True, reason)
+            return None, False, place_error or reason
+        latitude, longitude = _coords(resolved, entry)
+        limit = ttl if ttl is not None else cache.ttl_for(service_key, latitude, longitude)
+        if cache.fresh(entry, limit):
+            return serve(entry["payload"], False, None)
 
+    conditional = None
+    if entry and entry.get("last_modified"):
+        conditional = {"last_modified": entry["last_modified"]}
+
+    retry_after: int | None = None
     try:
-        entry = config.service(service_key)
-        resolved = config.resolve_place(reference)
-        payload = PROVIDERS[service_key](resolved, days)
+        resolved = resolved or config.resolve_place(reference)
+        payload, meta = PROVIDERS[service_key](resolved, days, conditional=conditional)
+    except net.NotModified as exc:
+        # The server says our copy is still current: keep it, but stamp the check as the fetch.
+        if entry and resolved:
+            merged = _with_place(entry["payload"], resolved)
+            merged["updated"] = _stamp_now(merged)
+            cache.save_entry(
+                entry_key, merged, {**exc.meta, "last_modified": entry.get("last_modified")}
+            )
+            return serve(merged, False, place_error)
+        message = "server said not modified but nothing was cached"
+    except NETWORK_TROUBLE as exc:
+        message = str(exc) or exc.__class__.__name__
+        retry_after = getattr(exc, "retry_after", None)
+    else:
         payload.update(
             {
                 "service": service_key,
-                "source": entry["source"],
-                "place_key": reference.casefold(),
+                "source": config.service(service_key)["source"],
+                "place_key": place_ref,
+                "auto": auto_info or {"active": False, "fallback": False, "reason": None},
             }
         )
-        write_cache(payload)
-        return payload, False, None
-    except (
-        urllib.error.URLError,
-        TimeoutError,
-        OSError,
-        json.JSONDecodeError,
-        LookupError,
-        KeyError,
-        TypeError,
-        ValueError,
-    ) as exc:
-        message = str(exc) or exc.__class__.__name__
-        if cached:
-            return {**cached, "stale": True, "error": message}, True, message
-        return None, False, message
+        payload = _with_place(payload, resolved)
+        payload["updated"] = _stamp_now(payload)
+        cache.save_entry(entry_key, payload, meta)
+        return serve(payload, False, place_error)
+
+    latitude, longitude = _coords(resolved, entry)
+    cache.mark_attempt(
+        entry_key, message, cache.now() + cache.backoff_for(latitude, longitude, retry_after)
+    )
+    combined = place_error or message
+    if cache.has_payload(entry):
+        return serve(entry["payload"], True, combined)
+    return None, False, combined
 
 
 def options_payload() -> dict[str, Any]:
     """What the options panel shows: the choices, and what is selected right now."""
     current = config.load()
-    chosen_place = config.curated_place(current["place"]) or {
-        "key": current["place"],
-        "name": current["place"],
-        "region": "",
-    }
+    automatic = current["place"] == config.AUTO
+    if automatic:
+        chosen_place = config.resolve_place(config.manual_place(current))
+    else:
+        chosen_place = config.curated_place(current["place"]) or {
+            "key": current["place"],
+            "name": current["place"],
+            "region": "",
+        }
+    cached_auto = geoip.cached() if automatic else None
     return {
         "service": config.service(current["service"]),
         "place": {
-            "key": chosen_place.get("key"),
+            "key": config.AUTO if automatic else chosen_place.get("key"),
             "name": chosen_place.get("name"),
             "region": chosen_place.get("region", ""),
         },
+        "auto": {
+            "key": config.AUTO,
+            "selected": automatic,
+            "name": (cached_auto or {}).get("name", ""),
+        },
+        "manual": current["manual"],
         "services": [dict(entry) for entry in config.SERVICES],
         "places": [
             {"key": place["key"], "name": place["name"], "region": place["region"]}
             for place in config.all_places()
         ],
-        "defaults": dict(config.DEFAULT),
+        "defaults": {key: config.DEFAULT[key] for key in ("service", "place")},
+        "error": config.load_error(),
     }

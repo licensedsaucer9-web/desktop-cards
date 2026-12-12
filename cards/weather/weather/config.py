@@ -4,6 +4,12 @@ The CLI, the options panel and the card all go through this module, so they can 
 disagree about what is selected. Curated places carry their own coordinates and zone so the
 first run needs no network at all; a place found with the search is stored next to them, so
 it keeps working even when the geocoder is unreachable later.
+
+The Automatic choice is a place reference like any other (`"place": "auto"`), kept separate from
+`manual`, so switching back to a manual place restores the one that was chosen before. A file that
+cannot be read (bad JSON, bytes that are not UTF-8) degrades to the defaults and leaves a message
+for the panel instead of a traceback, and a save that fails raises `ConfigError` so the panel can
+show it.
 """
 
 from __future__ import annotations
@@ -15,11 +21,19 @@ import unicodedata
 from pathlib import Path
 from typing import Any
 
-DEFAULT: dict[str, Any] = {"service": "met", "place": "trondheim", "places": {}}
+AUTO = "auto"
+
+DEFAULT: dict[str, Any] = {
+    "service": "met",
+    "place": "trondheim",
+    "manual": "trondheim",
+    "places": {},
+}
 
 SERVICES: list[dict[str, str]] = [
-    {"key": "met", "label": "yr.no (MET Norway)", "source": "met.no"},
-    {"key": "open-meteo", "label": "Open-Meteo", "source": "open-meteo.com"},
+    # The footer text, worded the way each service asks to be credited.
+    {"key": "met", "label": "yr.no (MET Norway)", "source": "Data from MET Norway"},
+    {"key": "open-meteo", "label": "Open-Meteo", "source": "Data from Open-Meteo"},
 ]
 
 # Trondheim first: it is the default, and it is the only place the card needs to
@@ -37,18 +51,43 @@ PLACES: list[dict[str, Any]] = [
      "latitude": 58.9700, "longitude": 5.7331, "timezone": "Europe/Oslo"},
 ]
 
+_last_error = ""
+
+
+class ConfigError(Exception):
+    """The options could not be saved; the caller shows it instead of pretending they were."""
+
 
 def config_path() -> Path:
     base = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
     return base / "desktop-cards" / "weather.json"
 
 
+def load_error() -> str:
+    """Why the last `load()` fell back to defaults, or '' when it read the file cleanly."""
+    return _last_error
+
+
 def _read() -> dict[str, Any]:
+    global _last_error
+    _last_error = ""
     try:
         raw = json.loads(config_path().read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+    except FileNotFoundError:
         return {}
-    return raw if isinstance(raw, dict) else {}
+    except UnicodeDecodeError:
+        _last_error = "weather.json is not valid UTF-8; using the defaults"
+        return {}
+    except json.JSONDecodeError:
+        _last_error = "weather.json is not valid JSON; using the defaults"
+        return {}
+    except OSError as exc:
+        _last_error = f"weather.json could not be read: {exc.strerror or exc}; using the defaults"
+        return {}
+    if not isinstance(raw, dict):
+        _last_error = "weather.json does not contain an object; using the defaults"
+        return {}
+    return raw
 
 
 def _record(value: Any) -> dict[str, Any] | None:
@@ -87,14 +126,23 @@ def load() -> dict[str, Any]:
     raw = _read()
     service_key = raw.get("service") if raw.get("service") in {s["key"] for s in SERVICES} else DEFAULT["service"]
     place = raw.get("place") if isinstance(raw.get("place"), str) and raw.get("place") else DEFAULT["place"]
-    return {"service": service_key, "place": place, "places": saved_places()}
+    manual = raw.get("manual") if isinstance(raw.get("manual"), str) and raw.get("manual") else DEFAULT["manual"]
+    if place != AUTO:
+        manual = place
+    return {"service": service_key, "place": place, "manual": manual, "places": saved_places()}
+
+
+def manual_place(options: dict[str, Any] | None = None) -> str:
+    """The place to fall back to when Automatic fails: the last manual choice, else Trondheim."""
+    options = options or load()
+    return options.get("manual") or DEFAULT["manual"]
 
 
 def save(options: dict[str, Any]) -> dict[str, Any]:
-    """Write the options, returning what was actually stored."""
-    merged = load()
+    """Write the options, returning what was actually stored. Raises ConfigError when it cannot."""
+    merged = {key: value for key, value in load().items()}
     for key, value in options.items():
-        if value:
+        if value or key == "places":
             merged[key] = value
     path = config_path()
     try:
@@ -102,9 +150,16 @@ def save(options: dict[str, Any]) -> dict[str, Any]:
         tmp = path.with_suffix(".tmp")
         tmp.write_text(json.dumps(merged, indent=2), encoding="utf-8")
         tmp.replace(path)
-    except OSError:
-        pass
+    except OSError as exc:
+        raise ConfigError(f"could not save weather.json: {exc.strerror or exc}") from exc
     return merged
+
+
+def select_place(reference: str) -> dict[str, Any]:
+    """Save a place key, or Automatic; a manual choice is remembered for the way back."""
+    if reference == AUTO:
+        return save({"place": AUTO})
+    return save({"place": reference, "manual": reference})
 
 
 def service(key: str) -> dict[str, str]:
@@ -144,20 +199,38 @@ def slug(name: str, region: str = "") -> str:
     return key
 
 
+def _same_place(left: dict[str, Any], right: dict[str, Any]) -> bool:
+    """Two records for the same spot, even if the provider worded the region differently."""
+    return (
+        left["name"].casefold() == right["name"].casefold()
+        and abs(left["latitude"] - right["latitude"]) < 0.01
+        and abs(left["longitude"] - right["longitude"]) < 0.01
+    )
+
+
 def remember_place(record: dict[str, Any]) -> str:
-    """Store a found place and select it, returning the key it was stored under."""
+    """Store a found place and select it, returning the key it was stored under.
+
+    Choosing the same spot again (the geocoder sometimes words the region differently) reuses
+    its key and updates the wording instead of adding `paris-3`, `paris-4`, ...
+    """
     clean = _record(record)
     if not clean:
         raise LookupError("place without coordinates")
     key = slug(clean["name"], clean["region"])
     stored = saved_places()
-    if key in stored and stored[key] != clean:
-        counter = 2
-        while stored.get(f"{key}-{counter}", clean) != clean:
-            counter += 1
-        key = f"{key}-{counter}"
+    for existing_key, existing in stored.items():
+        if _same_place(existing, clean):
+            key = existing_key
+            break
+    else:
+        if key in stored:
+            counter = 2
+            while stored.get(f"{key}-{counter}", clean) != clean:
+                counter += 1
+            key = f"{key}-{counter}"
     stored[key] = clean
-    save({"places": stored, "place": key})
+    save({"places": stored, "place": key, "manual": key})
     return key
 
 

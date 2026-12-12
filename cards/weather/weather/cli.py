@@ -8,7 +8,7 @@ import urllib.error
 
 from weather import config, openmeteo
 from weather.render import render
-from weather.source import DEFAULT_TTL, get_weather, options_payload
+from weather.source import get_weather, options_payload
 
 NETWORK_TROUBLE = (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError, ValueError)
 
@@ -25,13 +25,13 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--service", choices=[entry["key"] for entry in config.SERVICES], default=None,
                         help="Service to read from, instead of the saved one.")
     parser.add_argument("--days", type=int, default=5, help="Days in the strip (default: 5).")
-    parser.add_argument("--interval", type=int, default=DEFAULT_TTL,
-                        help=f"Cache TTL in seconds (default: {DEFAULT_TTL}).")
+    parser.add_argument("--interval", type=int, default=None,
+                        help="Override the cache TTL in seconds (default: per service and place).")
     parser.add_argument("--options", action="store_true", help="Print the choices and the selection as JSON.")
     parser.add_argument("--set-service", choices=[entry["key"] for entry in config.SERVICES], default=None,
                         help="Save the service to use from now on.")
     parser.add_argument("--set-place", default=None,
-                        help="Save a built-in place, or any place name the geocoder knows.")
+                        help="Save a built-in place, another name the geocoder knows, or 'auto'.")
     parser.add_argument("--set-place-id", default=None,
                         help="Save a place from a `--search-place` result by its id.")
     parser.add_argument("--search-place", default=None, metavar="QUERY",
@@ -54,14 +54,19 @@ def _select(args: argparse.Namespace) -> int:
     try:
         if args.set_place_id:
             config.remember_place(openmeteo.place_by_id(args.set_place_id))
-        if args.set_place:
+        if args.set_place == config.AUTO:
+            config.select_place(config.AUTO)
+        elif args.set_place:
             known = config.curated_place(args.set_place)
             if known:
-                config.save({"place": known["key"]})
+                config.select_place(known["key"])
             else:
                 config.remember_place(openmeteo.search_places(args.set_place, count=1)[0])
         if args.set_service:
             config.save({"service": args.set_service})
+    except config.ConfigError as exc:
+        print(json.dumps({"error": str(exc)}, indent=2))
+        return 1
     except NETWORK_TROUBLE as exc:
         print(json.dumps({"error": str(exc) or exc.__class__.__name__}, indent=2))
         return 1
@@ -87,7 +92,7 @@ def main(argv: list[str] | None = None) -> int:
     payload, stale, error = get_weather(
         args.place,
         days=args.days,
-        ttl=max(60, args.interval),
+        ttl=None if args.interval is None else max(60, args.interval),
         force=args.force,
         offline=args.offline,
         service=args.service,

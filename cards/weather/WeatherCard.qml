@@ -26,7 +26,14 @@ CardFrame {
     readonly property real dayWidth: (width - 2 * Theme.pad) / 5
 
     // The place is the heading, and the shortcut sits where every other card puts its key hint.
-    title: info && info.place ? info.place : ""
+    // Automatic names the place it resolved, so a wrong IP location (an ISP block, a VPN exit) is
+    // visible rather than silent, and a fallback says that the detection failed.
+    readonly property string placeTitle: {
+        if (!info || !info.place) return ""
+        if (!info.auto || !info.auto.active) return info.place
+        return info.place + (info.auto.fallback ? " · auto (fallback)" : " · auto")
+    }
+    title: placeTitle
     hint: "SUPER+ALT+W to change"
     source: info && info.source ? info.source : ""
     updated: info && info.updated ? "updated " + info.updated : ""

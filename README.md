@@ -10,7 +10,7 @@ across a restart).
 | `cards/theme` | current Omarchy theme name, creator, and time to the next rotation (SUPER+ALT+T cycles theme) | `python3 -m theme_card --json` |
 | `cards/tuitype` | current book, progress, last speed, sync state | `tuitype status --json` (the [tuitype](https://github.com/licensedsaucer9-web/tuitype) repo; SUPER+SHIFT+U brings its typing window forward) |
 | `cards/launch-watch` | upcoming rocket launches, Oslo time | `python3 -m launch_watch --json` (Launch Library 2, cached) |
-| `cards/weather` | current conditions and a five-day strip, with options | `python3 -m weather --json` (yr.no or Open-Meteo, no API key, cached; `SUPER + ALT + W` for options) |
+| `cards/weather` | current conditions and a five-day strip, with options | `python3 -m weather --json` (yr.no / MET Norway by default, Open-Meteo alternative, no API key; cached per each service's terms, backing off after a failure; `SUPER + ALT + W` for options, where Automatic — opt-in — follows this connection's IP via ipwho.is) |
 | `cards/ai-usage` | remaining plan quota per AI provider (Claude, Codex, Grok, AGY, Freebuff) | `python3 -m ai_usage --json` |
 
 ## One stack, no hardcoded spacing

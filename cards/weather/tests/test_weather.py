@@ -1,4 +1,4 @@
-"""Formatting, the Open-Meteo payload, the renderer, dispatch and the cache — with no network."""
+"""Formatting, the payloads, dispatch and the cache — with no network."""
 
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ from urllib.error import URLError
 CARD = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(CARD))
 
-from weather import cli, config, models, render, source  # noqa: E402
+from weather import cache, cli, config, models, net, render, source  # noqa: E402
 
 
 def forecast(days: int = 5) -> dict:
@@ -50,12 +50,28 @@ def forecast(days: int = 5) -> dict:
     }
 
 
-def payload(days: int = 5) -> dict:
+def payload(days: int = 5, place: str = "Oslo") -> dict:
     data = models.build_payload(
-        forecast(days), place="Oslo", region="Oslo, Norway", latitude=59.9, longitude=10.7
+        forecast(days), place=place, region="Oslo, Norway", latitude=59.9, longitude=10.7
     )
-    data.update({"service": "open-meteo", "source": "open-meteo.com", "place_key": "oslo"})
+    data.update(
+        {
+            "service": "open-meteo",
+            "source": "Data from Open-Meteo",
+            "place_key": "oslo",
+            "auto": {"active": False, "fallback": False, "reason": None},
+        }
+    )
     return data
+
+
+LORENSKOG = {
+    "name": "Lorenskog",
+    "region": "Viken, Norway",
+    "latitude": 59.9309,
+    "longitude": 10.9537,
+    "timezone": "Europe/Oslo",
+}
 
 
 class Wording(unittest.TestCase):
@@ -88,7 +104,6 @@ class Payload(unittest.TestCase):
         self.assertEqual(data["current"]["temperature_c"], 0)      # -0.5
         self.assertEqual(data["current"]["feels_like_c"], -4)      # -3.6
         self.assertEqual(data["current"]["wind_kmh"], 3)
-        self.assertEqual(data["updated"], "12:45")
         self.assertEqual(data["today"], {"high_c": 0, "low_c": -6, "sunrise": "09:09", "sunset": "15:11"})
 
     def test_days_are_labelled_today_then_weekdays(self):
@@ -132,36 +147,63 @@ class Isolated(unittest.TestCase):
 
 class Cache(Isolated):
     def test_round_trip(self):
-        source.write_cache(payload())
-        cached, fetched_at, age = source.read_cache()
-        self.assertEqual(cached["place"], "Oslo")
-        self.assertIsNotNone(fetched_at)
-        self.assertLess(age, 5)
+        cache.save_entry(cache.key("met", "oslo", 5), payload())
+        entry = cache.read_entry(cache.key("met", "oslo", 5))
+        self.assertEqual(entry["payload"]["place"], "Oslo")
+        self.assertTrue(cache.fresh(entry, 600))
 
     def test_corrupt_cache_is_ignored(self):
-        source.cache_path().parent.mkdir(parents=True, exist_ok=True)
-        source.cache_path().write_text("{not json", encoding="utf-8")
-        self.assertEqual(source.read_cache(), (None, None, None))
+        cache.cache_path().parent.mkdir(parents=True, exist_ok=True)
+        cache.cache_path().write_text("{not json", encoding="utf-8")
+        self.assertIsNone(cache.read_entry("met:oslo:5"))
 
-    def test_cache_without_days_is_ignored(self):
-        source.write_cache({"place": "Oslo"})
-        self.assertEqual(source.read_cache(), (None, None, None))
+    def test_a_cache_entry_without_days_is_not_a_reading(self):
+        cache.save_entry(cache.key("met", "oslo", 5), {"place": "Oslo"})
+        entry = cache.read_entry(cache.key("met", "oslo", 5))
+        self.assertFalse(cache.has_payload(entry))
 
+    def test_the_key_carries_service_place_and_days(self):
+        self.assertNotEqual(cache.key("met", "oslo", 5), cache.key("met", "oslo", 2))
+        self.assertNotEqual(cache.key("met", "oslo", 5), cache.key("open-meteo", "oslo", 5))
+        self.assertNotEqual(cache.key("met", "oslo", 5), cache.key("met", "bergen", 5))
 
-def fresh_stamp(seconds_ago: float) -> str:
-    return (datetime.now(timezone.utc) - timedelta(seconds=seconds_ago)).isoformat()
+    def test_ttl_follows_the_provider_and_the_region(self):
+        self.assertEqual(cache.ttl_for("met", 63.43, 10.39), 1800)
+        self.assertEqual(cache.ttl_for("met", 47.91, 106.88), 10800)
+        self.assertEqual(cache.ttl_for("open-meteo", 63.43, 10.39), 600)
+        self.assertFalse(cache.is_nordic(47.91, 106.88))
+
+    def test_a_failure_backs_off_for_the_region(self):
+        nordic = cache.backoff_for(63.43, 10.39)
+        elsewhere = cache.backoff_for(47.91, 106.88)
+        self.assertGreaterEqual(nordic, 1800 * 0.9)
+        self.assertGreaterEqual(elsewhere, 10800 * 0.9)
+        self.assertGreater(elsewhere, nordic)
+        self.assertGreaterEqual(cache.backoff_for(63.43, 10.39, retry_after=7200), 7200)
+
+    def test_the_servers_expiry_wins_over_our_ttl(self):
+        cache.save_entry(cache.key("met", "oslo", 5), payload(), {"expires": cache.now() - 1})
+        entry = cache.read_entry(cache.key("met", "oslo", 5))
+        self.assertFalse(cache.fresh(entry, 1800))
+
+    def test_an_expires_in_the_future_keeps_the_reading(self):
+        cache.save_entry(cache.key("met", "oslo", 5), payload(), {"expires": cache.now() + 600})
+        entry = cache.read_entry(cache.key("met", "oslo", 5))
+        self.assertTrue(cache.fresh(entry, 1))
 
 
 class Dispatch(Isolated):
     def setUp(self):
         super().setUp()
-        self.met = mock.MagicMock(side_effect=lambda place, days: payload())
-        self.openmeteo = mock.MagicMock(side_effect=lambda place, days: payload())
-        patcher = mock.patch.object(source, "PROVIDERS", {"met": self.met, "open-meteo": self.openmeteo})
+        self.met = mock.MagicMock(return_value=(payload(), {}))
+        self.openmeteo = mock.MagicMock(return_value=(payload(), {}))
+        patcher = mock.patch.object(
+            source, "PROVIDERS", {"met": self.met, "open-meteo": self.openmeteo}
+        )
         patcher.start()
         self.addCleanup(patcher.stop)
 
-    def test_the_default_is_yr_at_trondheim_sentrum(self):
+    def test_the_default_is_yr_at_trondheim(self):
         data, stale, error = source.get_weather()
         self.assertFalse(stale)
         self.assertIsNone(error)
@@ -170,7 +212,9 @@ class Dispatch(Isolated):
         self.assertEqual(place["name"], "Trondheim")
         self.assertAlmostEqual(place["latitude"], 63.4305)
         self.assertEqual(data["service"], "met")
-        self.assertEqual(data["source"], "met.no")
+        self.assertEqual(data["source"], "Data from MET Norway")
+        self.assertFalse(data["auto"]["active"])
+        self.assertRegex(data["updated"], r"^\d\d:\d\d$")
 
     def test_a_saved_service_and_place_are_used(self):
         config.save({"service": "open-meteo", "place": "bergen"})
@@ -180,53 +224,149 @@ class Dispatch(Isolated):
         self.assertEqual(self.openmeteo.call_args[0][0]["name"], "Bergen")
 
     def test_a_fresh_cache_is_served_without_the_network(self):
-        source.write_cache(payload())
-        data, stale, error = source.get_weather("Oslo", service="open-meteo")
+        cache.save_entry(cache.key("met", "oslo", 5), payload())
+        data, stale, error = source.get_weather("Oslo")
         self.assertEqual(data["place"], "Oslo")
         self.assertFalse(stale)
         self.assertIsNone(error)
-        self.openmeteo.assert_not_called()
         self.met.assert_not_called()
 
     def test_each_service_has_its_own_cache_entry(self):
-        source.write_cache(payload())                      # open-meteo, Oslo, just now
-        source.get_weather("Oslo", service="open-meteo")   # cached
+        cache.save_entry(cache.key("open-meteo", "oslo", 5), payload())
+        source.get_weather("Oslo", service="open-meteo")
         self.openmeteo.assert_not_called()
-        source.get_weather("Oslo", service="met")          # different service: refetch
+        source.get_weather("Oslo", service="met")
         self.met.assert_called_once()
 
+    def test_days_are_part_of_the_cache_key(self):
+        cache.save_entry(cache.key("met", "oslo", 5), payload())
+        source.get_weather("Oslo", days=2)
+        self.met.assert_called_once()
+        self.assertEqual(self.met.call_args.args[1], 2)
+
     def test_force_refetches(self):
-        source.write_cache(payload())
-        source.get_weather("Oslo", force=True, service="open-meteo")
-        self.openmeteo.assert_called_once()
+        cache.save_entry(cache.key("met", "oslo", 5), payload())
+        source.get_weather("Oslo", force=True)
+        self.met.assert_called_once()
 
     def test_offline_serves_the_cache_marked_stale(self):
-        source.write_cache(payload())
+        cache.save_entry(cache.key("met", "oslo", 5), payload())
         data, stale, error = source.get_weather("Oslo", offline=True)
         self.assertEqual(data["place"], "Oslo")
         self.assertTrue(stale)
         self.assertIsNone(error)
 
-    def test_offline_without_cache_reports_it(self):
-        data, stale, error = source.get_weather(offline=True)
+    def test_offline_without_a_reading_for_this_place_reports_it(self):
+        cache.save_entry(cache.key("met", "oslo", 5), payload())
+        data, stale, error = source.get_weather("Bergen", offline=True)
         self.assertIsNone(data)
         self.assertFalse(stale)
-        self.assertEqual(error, "offline and nothing cached")
+        self.assertIn("nothing cached", error)
 
-    def test_a_failed_refresh_keeps_the_last_reading(self):
-        source.write_cache(payload())
+    def test_a_failed_refresh_keeps_the_last_reading_for_the_same_place(self):
+        cache.save_entry(cache.key("met", "oslo", 5), payload())
         self.met.side_effect = URLError("offline")
-        data, stale, error = source.get_weather(service="met")
+        data, stale, error = source.get_weather("Oslo", force=True)
         self.assertEqual(data["place"], "Oslo")
         self.assertTrue(stale)
         self.assertIn("offline", error)
 
-    def test_no_cache_and_no_network_reports_the_reason(self):
-        self.met.side_effect = URLError("no route")
-        data, stale, error = source.get_weather()
+    def test_a_failed_refresh_never_shows_another_places_reading(self):
+        cache.save_entry(cache.key("met", "oslo", 5), payload())
+        self.met.side_effect = URLError("offline")
+        data, stale, error = source.get_weather("Bergen")
         self.assertIsNone(data)
         self.assertFalse(stale)
-        self.assertIn("no route", error)
+        self.assertIn("offline", error)
+
+    def test_a_failure_is_not_retried_before_the_backoff_ends(self):
+        self.met.side_effect = URLError("offline")
+        source.get_weather("Oslo")
+        self.met.reset_mock()
+        data, stale, error = source.get_weather("Oslo")
+        self.met.assert_not_called()
+        self.assertIsNone(data)
+        self.assertFalse(stale)
+        self.assertIn("offline", error)
+
+    def test_after_the_backoff_the_next_attempt_is_made(self):
+        self.met.side_effect = URLError("offline")
+        source.get_weather("Oslo")
+        raw = json.loads(cache.cache_path().read_text(encoding="utf-8"))
+        for entry in raw["entries"].values():
+            entry["retry_at"] = 0
+        cache.cache_path().write_text(json.dumps(raw), encoding="utf-8")
+        self.met.reset_mock()
+        self.met.side_effect = None
+        self.met.return_value = (payload(), {})
+        source.get_weather("Oslo")
+        self.met.assert_called_once()
+
+    def test_a_cached_reading_survives_a_backoff_and_is_marked_stale(self):
+        cache.save_entry(cache.key("met", "oslo", 5), payload())
+        self.met.side_effect = URLError("offline")
+        source.get_weather("Oslo", force=True)
+        self.met.reset_mock()
+        data, stale, error = source.get_weather("Oslo")
+        self.met.assert_not_called()
+        self.assertTrue(stale)
+        self.assertEqual(data["place"], "Oslo")
+        self.assertIn("offline", error)
+
+    def test_a_retry_after_is_honoured(self):
+        self.met.side_effect = net.Failed("HTTP 429 Too Many Requests", 429, retry_after=3600)
+        source.get_weather("Oslo")
+        entry = cache.read_entry(cache.key("met", "oslo", 5))
+        self.assertGreaterEqual(entry["retry_at"] - cache.now(), 3590)
+
+    def test_a_conditional_request_reuses_the_cached_reading_on_304(self):
+        cache.save_entry(
+            cache.key("met", "oslo", 5), payload(), {"last_modified": "Sat, 12 Dec 2026 11:00:00 GMT"}
+        )
+        before = cache.read_entry(cache.key("met", "oslo", 5))["fetched_at"]
+        self.met.side_effect = net.NotModified({"expires": cache.now() + 1800, "last_modified": None,
+                                                "retry_after": None})
+        data, stale, error = source.get_weather("Oslo", force=True)
+        self.assertEqual(data["place"], "Oslo")
+        self.assertFalse(stale)
+        self.assertIsNone(error)
+        sent = self.met.call_args.kwargs["conditional"]
+        self.assertEqual(sent["last_modified"], "Sat, 12 Dec 2026 11:00:00 GMT")
+        self.assertGreaterEqual(cache.read_entry(cache.key("met", "oslo", 5))["fetched_at"], before)
+
+    def test_automatic_uses_the_detected_place(self):
+        config.select_place(config.AUTO)
+        with mock.patch("weather.geoip.locate", return_value=LORENSKOG):
+            data, stale, error = source.get_weather()
+        self.assertIsNone(error)
+        self.assertEqual(self.met.call_args.args[0]["name"], "Lorenskog")
+        self.assertEqual(data["place"], "Lorenskog")
+        self.assertTrue(data["auto"]["active"])
+        self.assertFalse(data["auto"]["fallback"])
+
+    def test_automatic_falls_back_to_the_manual_place_visibly(self):
+        config.save({"place": config.AUTO, "manual": "oslo"})
+        with mock.patch("weather.geoip.locate", side_effect=OSError("no route")):
+            data, _stale, error = source.get_weather()
+        self.assertEqual(self.met.call_args.args[0]["name"], "Oslo")
+        self.assertEqual(data["place"], "Oslo")
+        self.assertTrue(data["auto"]["fallback"])
+        self.assertIn("automatic location unavailable", error)
+
+    def test_automatic_falls_back_to_trondheim_without_a_manual_place(self):
+        config.select_place(config.AUTO)
+        with mock.patch("weather.geoip.locate", side_effect=LookupError("no answer")):
+            data, _stale, _error = source.get_weather()
+        self.assertEqual(data["place"], "Trondheim")
+        self.assertTrue(data["auto"]["fallback"])
+
+    def test_automatic_never_overwrites_the_manual_choice(self):
+        config.select_place("oslo")
+        config.select_place(config.AUTO)
+        with mock.patch("weather.geoip.locate", return_value=LORENSKOG):
+            source.get_weather()
+        loaded = config.load()
+        self.assertEqual((loaded["place"], loaded["manual"]), (config.AUTO, "oslo"))
 
     def test_unknown_place_says_so(self):
         self.met.side_effect = LookupError("unknown place: Atlantis")
@@ -251,6 +391,12 @@ class Cli(Isolated):
             self.assertEqual(cli.main([]), 1)
         self.assertIn("no data", printed.call_args[0][0])
 
+    def test_the_cache_ttl_is_left_to_the_provider_by_default(self):
+        with mock.patch.object(cli, "get_weather", return_value=(payload(), False, None)) as get, \
+                mock.patch("builtins.print"):
+            cli.main(["--json"])
+        self.assertIsNone(get.call_args.kwargs["ttl"])
+
     def test_ttl_is_never_below_a_minute(self):
         with mock.patch.object(cli, "get_weather", return_value=(payload(), False, None)) as get, \
                 mock.patch("builtins.print"):
@@ -272,6 +418,22 @@ class Cli(Isolated):
             self.assertEqual(cli.main(["--set-place", "tromso"]), 0)
         self.assertEqual(config.load()["place"], "tromso")
         self.assertEqual(json.loads(printed.call_args[0][0])["place"]["key"], "tromso")
+
+    def test_set_place_automatic_is_saved_without_a_geocoder(self):
+        config.select_place("oslo")
+        with mock.patch.object(cli.openmeteo, "search_places") as search, \
+                mock.patch("builtins.print") as printed:
+            self.assertEqual(cli.main(["--set-place", "auto"]), 0)
+        search.assert_not_called()
+        self.assertEqual(config.load()["place"], config.AUTO)
+        self.assertEqual(config.load()["manual"], "oslo")
+        self.assertTrue(json.loads(printed.call_args[0][0])["auto"]["selected"])
+
+    def test_a_failed_save_is_reported_and_fails_the_command(self):
+        with mock.patch.object(config, "save", side_effect=config.ConfigError("disk full")), \
+                mock.patch("builtins.print") as printed:
+            self.assertEqual(cli.main(["--set-service", "open-meteo"]), 1)
+        self.assertIn("disk full", json.loads(printed.call_args[0][0])["error"])
 
     def test_search_prints_the_hits(self):
         hits = [{"id": 2028462, "name": "Ulaanbaatar", "region": "Ulaanbaatar, Mongolia",
