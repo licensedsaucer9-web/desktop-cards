@@ -28,10 +28,12 @@ CardFrame {
     // The place is the heading, and the shortcut sits where every other card puts its key hint.
     // Automatic names the place it resolved, so a wrong IP location (an ISP block, a VPN exit) is
     // visible rather than silent, and a fallback says that the detection failed.
+    // Without a reading the producer still names the Automatic place, so the header does too.
+    readonly property var header: info ? info : src.value
     readonly property string placeTitle: {
-        if (!info || !info.place) return ""
-        if (!info.auto || !info.auto.active) return info.place
-        return info.place + (info.auto.fallback ? " · auto (fallback)" : " · auto")
+        if (!header || !header.place) return ""
+        if (!header.auto || !header.auto.active) return info ? header.place : ""
+        return header.place + (header.auto.fallback ? " · auto (fallback)" : " · auto")
     }
     title: placeTitle
     hint: "SUPER+ALT+W to change"

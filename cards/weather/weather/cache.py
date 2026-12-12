@@ -2,8 +2,10 @@
 
 Every entry is keyed by service, place and day count, so one place's reading can never be shown
 for another. MET's terms set the pace: 30 minutes between fetches for Nordic coordinates and three
-hours elsewhere, a matching backoff after a failure (longer when the server sends `Retry-After`),
-and their own `Expires` header wins over our TTL. A little jitter keeps retries from lining up.
+hours elsewhere, and never before their `Expires` header says so, so `Expires` can lengthen the
+wait but not shorten it (a skewed local clock would otherwise refetch on every poll). A failure backs
+off the same way, longer on a 429 or when the server sends `Retry-After`. A little jitter keeps
+retries from lining up.
 """
 
 from __future__ import annotations
@@ -37,9 +39,16 @@ def ttl_for(service: str, latitude: float, longitude: float) -> int:
     return table["nordic" if is_nordic(latitude, longitude) else "other"]
 
 
-def backoff_for(latitude: float, longitude: float, retry_after: int | None = None) -> int:
-    """Seconds before another attempt: the regional minimum, or Retry-After when that is longer."""
+def backoff_for(
+    latitude: float, longitude: float, retry_after: int | None = None, status: int | None = None
+) -> int:
+    """Seconds before another attempt: the regional minimum, or Retry-After when that is longer.
+
+    A 429 that names no time waits twice the minimum: we were told we ask too often.
+    """
     base = BACKOFF["nordic" if is_nordic(latitude, longitude) else "other"]
+    if status == 429 and not retry_after:
+        base *= 2
     if retry_after:
         base = max(base, int(retry_after))
     # Jitter only ever lengthens the wait, so a Retry-After minimum is never undercut.
@@ -123,14 +132,14 @@ def mark_attempt(entry_key: str, message: str, retry_at: float) -> None:
 
 
 def fresh(entry: dict[str, Any], ttl: int) -> bool:
-    """True while the entry is inside both our TTL and the server's Expires."""
+    """True while the entry is inside our TTL or the server's Expires, whichever ends later."""
     fetched_at = entry.get("fetched_at")
     if not isinstance(fetched_at, (int, float)):
         return False
-    if now() - fetched_at >= ttl:
-        return False
+    if now() - fetched_at < ttl:
+        return True
     expires = entry.get("expires")
-    return not isinstance(expires, (int, float)) or now() < expires
+    return isinstance(expires, (int, float)) and now() < expires
 
 
 def waiting(entry: dict[str, Any]) -> float:

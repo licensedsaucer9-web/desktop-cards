@@ -6,11 +6,11 @@ import argparse
 import json
 import urllib.error
 
-from weather import config, openmeteo
+from weather import config, net, openmeteo
 from weather.render import render
 from weather.source import get_weather, options_payload
 
-NETWORK_TROUBLE = (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError, ValueError)
+NETWORK_TROUBLE = (net.Failed, LookupError, urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError, ValueError)
 
 
 def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -70,9 +70,6 @@ def _select(args: argparse.Namespace) -> int:
     except NETWORK_TROUBLE as exc:
         print(json.dumps({"error": str(exc) or exc.__class__.__name__}, indent=2))
         return 1
-    except LookupError as exc:
-        print(json.dumps({"error": str(exc)}, indent=2))
-        return 1
     print(json.dumps(options_payload(), indent=2))
     return 0
 
@@ -89,6 +86,7 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(options_payload(), indent=2))
         return 0
 
+    header: dict = {}
     payload, stale, error = get_weather(
         args.place,
         days=args.days,
@@ -96,10 +94,11 @@ def main(argv: list[str] | None = None) -> int:
         force=args.force,
         offline=args.offline,
         service=args.service,
+        header=header,
     )
 
     if args.json:
-        out = dict(payload or {"place": args.place or config.load()["place"]})
+        out = dict(payload or {"place": args.place or config.load()["place"], **header})
         out["stale"] = stale
         out["error"] = error
         print(json.dumps(out, indent=2))

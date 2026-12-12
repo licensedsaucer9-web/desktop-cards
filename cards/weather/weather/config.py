@@ -124,7 +124,8 @@ def saved_places() -> dict[str, dict[str, Any]]:
 def load() -> dict[str, Any]:
     """The saved options, or the defaults; an unreadable file never stops the card."""
     raw = _read()
-    service_key = raw.get("service") if raw.get("service") in {s["key"] for s in SERVICES} else DEFAULT["service"]
+    wanted = raw.get("service")
+    service_key = wanted if wanted in [s["key"] for s in SERVICES] else DEFAULT["service"]
     place = raw.get("place") if isinstance(raw.get("place"), str) and raw.get("place") else DEFAULT["place"]
     manual = raw.get("manual") if isinstance(raw.get("manual"), str) and raw.get("manual") else DEFAULT["manual"]
     if place != AUTO:

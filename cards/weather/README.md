@@ -24,12 +24,14 @@ MET's terms are the reason the numbers below are not negotiable:
 | After a failure | 30 minutes / 3 hours by region, longer if `Retry-After` says so | the same backoff |
 
 - **Nordic** means the box MET covers best: latitude 54–72, longitude 4–32.
-- The response's own `Expires` header wins over those TTLs: the producer will not refetch before it.
+- The response's own `Expires` header can only lengthen those TTLs: the producer will not refetch before it, and an
+  `Expires` already in the past (a skewed clock) does not shorten them. `--interval` cannot shorten MET's either.
 - An expired entry is revalidated with `If-Modified-Since`; a `304 Not Modified` keeps the reading and only
   refreshes its fetch time.
 - After a failure (a 429, a 403, an outage) the attempt is recorded and no new request is made until the backoff
   ends — serving the last reading, marked `stale`, is correct; retrying is not. Backoff carries a little jitter so
-  two cards never retry in lockstep, and a `Retry-After` longer than the regional minimum is honoured.
+  two cards never retry in lockstep, and a `Retry-After` (seconds or a date) longer than the regional minimum is
+  honoured. A 429 without one waits twice the minimum. A failed IP location lookup backs off the same way.
 - Responses are requested with `Accept-Encoding: gzip` and decompressed with the standard library.
 - Every entry is keyed by **service, place and day count**, so a failure for a newly chosen place can never show the
   previous place's weather; `--days` cannot poison the card's cache either.
@@ -41,7 +43,8 @@ set `WEATHER_CONTACT` to the address you want MET to write to (an env var is eno
 WEATHER_CONTACT=you@example.org weather --force
 ```
 
-Without it the card identifies itself by name only.
+Without it the card identifies itself by name only. The card only sees the variable if it is set in Quickshell's own
+environment (the one it is started from); exporting it in a shell affects only the command line.
 
 ## Usage
 
@@ -97,7 +100,8 @@ choices on screen instead of blanking itself.
 **Automatic** sits first among the places and is never chosen for you. It asks **ipwho.is** — a free, keyless, HTTPS
 service — where this connection is, and uses the city it returns. It sees the public IP address and nothing else;
 that is the whole privacy cost, and it is why the choice is opt-in rather than the default. The answer is cached for
-six hours, so a desktop that opens and closes the panel does not keep asking.
+six hours, so a desktop that opens and closes the panel does not keep asking. `--offline` uses the last detected place,
+however old, else the manual one, and asks nothing.
 
 A wrong answer is normal (an ISP can register a whole block in another town, a VPN exits elsewhere), so the header
 names the detected place and marks it: `Lorenskog · auto`. If detection fails, the card falls back to the last manual

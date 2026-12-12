@@ -10,8 +10,11 @@ is what the cache needs to back off for the right length of time. Standard libra
 from __future__ import annotations
 
 import gzip
+import http.client
 import urllib.error
 import urllib.request
+import zlib
+from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from typing import Any
 
@@ -42,6 +45,20 @@ def _seconds(value: Any) -> int | None:
         return None
 
 
+def _retry_after(value: Any) -> int | None:
+    """Retry-After as seconds from now; the header may hold a number or an HTTP date."""
+    seconds = _seconds(value)
+    if seconds is not None or not value:
+        return seconds
+    try:
+        when = parsedate_to_datetime(str(value))
+        if when.tzinfo is None:
+            when = when.replace(tzinfo=timezone.utc)
+        return max(0, round((when - datetime.now(timezone.utc)).total_seconds()))
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
 def meta_from(headers: Any) -> dict[str, Any]:
     """`expires` (epoch seconds), `last_modified` and `retry_after`, as far as the server sent them."""
     expires = None
@@ -54,7 +71,7 @@ def meta_from(headers: Any) -> dict[str, Any]:
     return {
         "expires": expires,
         "last_modified": (headers.get("Last-Modified") if headers else None),
-        "retry_after": _seconds(headers.get("Retry-After")) if headers else None,
+        "retry_after": _retry_after(headers.get("Retry-After")) if headers else None,
     }
 
 
@@ -81,3 +98,6 @@ def get(
         if exc.code == 304:
             raise NotModified(meta) from exc
         raise Failed(f"HTTP {exc.code} {exc.reason}", exc.code, meta["retry_after"]) from exc
+    except (EOFError, zlib.error, gzip.BadGzipFile, http.client.HTTPException) as exc:
+        # A cut-off or mangled body is a failed request like any other, and must back off like one.
+        raise Failed(f"broken response: {str(exc) or exc.__class__.__name__}") from exc

@@ -5,18 +5,18 @@ answers keyless over HTTPS and reports the city, region and coordinates its data
 address. It therefore sees the public IP and nothing else, which is exactly what the README's
 privacy note tells the reader. A wrong answer is expected rather than exceptional (an ISP can
 register a whole block in another town, and a VPN exits elsewhere), so the card names the place it
-was given and marks it automatic; the caller falls back to the manual place when this fails.
+was given and marks it automatic; the caller falls back to the manual place when this fails. A failure is
+remembered and not retried until its backoff ends, the same as a failed forecast.
 """
 
 from __future__ import annotations
 
 import json
 import os
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from weather import net
+from weather import cache, config, net
 
 URL = "https://ipwho.is/"
 USER_AGENT = "desktop-cards-weather/1.0 (desktop card, opt-in IP location)"
@@ -64,42 +64,58 @@ def detect(timeout: float = 10.0) -> dict[str, Any]:
     return _place(payload)
 
 
-def cached() -> dict[str, Any] | None:
-    """The place detected within the last six hours, without touching the network."""
+def _read() -> dict[str, Any]:
     try:
         raw = json.loads(cache_path().read_text(encoding="utf-8"))
-        fetched_at = float(raw["fetched_at"])
-        place = raw["place"]
-    except (OSError, ValueError, KeyError, TypeError):
-        return None
-    if datetime.now(timezone.utc).timestamp() - fetched_at >= CACHE_TTL:
-        return None
-    return place if isinstance(place, dict) and "latitude" in place else None
+    except (OSError, ValueError):
+        return {}
+    return raw if isinstance(raw, dict) else {}
 
 
-def _remember(place: dict[str, Any]) -> None:
+def _write(record: dict[str, Any]) -> None:
     path = cache_path()
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_suffix(".tmp")
-        tmp.write_text(
-            json.dumps(
-                {"fetched_at": datetime.now(timezone.utc).timestamp(), "place": place},
-                indent=2,
-            ),
-            encoding="utf-8",
-        )
+        tmp.write_text(json.dumps(record, indent=2), encoding="utf-8")
         tmp.replace(path)
     except OSError:
         pass
 
 
+def cached(max_age: float | None = CACHE_TTL) -> dict[str, Any] | None:
+    """The place detected within `max_age` seconds (None: however old), without the network."""
+    raw = _read()
+    try:
+        fetched_at = float(raw["fetched_at"])
+        place = raw["place"]
+    except (ValueError, KeyError, TypeError):
+        return None
+    if max_age is not None and cache.now() - fetched_at >= max_age:
+        return None
+    return place if isinstance(place, dict) and "latitude" in place else None
+
+
 def locate(force: bool = False, timeout: float = 10.0) -> dict[str, Any]:
     """The connection's place, from the six-hour cache unless `force`; raises when unknown."""
+    record = _read()
     if not force:
         remembered = cached()
         if remembered:
             return remembered
-    place = detect(timeout)
-    _remember(place)
+        if cache.waiting(record) > 0:
+            raise LookupError(record.get("error") or "waiting before the next attempt")
+    try:
+        place = detect(timeout)
+    except (net.Failed, OSError, EOFError, LookupError, ValueError, TypeError, AttributeError) as exc:
+        # Nothing is known about where we are, so the card's default (Nordic) minimum applies.
+        nordic = config.PLACES[0]
+        wait = cache.backoff_for(
+            nordic["latitude"], nordic["longitude"],
+            getattr(exc, "retry_after", None), getattr(exc, "status", None),
+        )
+        message = str(exc) or exc.__class__.__name__
+        _write({**record, "retry_at": cache.now() + wait, "error": message})
+        raise
+    _write({"fetched_at": cache.now(), "place": place})
     return place

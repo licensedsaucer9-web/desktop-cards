@@ -181,10 +181,10 @@ class Cache(Isolated):
         self.assertGreater(elsewhere, nordic)
         self.assertGreaterEqual(cache.backoff_for(63.43, 10.39, retry_after=7200), 7200)
 
-    def test_the_servers_expiry_wins_over_our_ttl(self):
+    def test_a_past_expiry_does_not_cut_our_ttl_short(self):
         cache.save_entry(cache.key("met", "oslo", 5), payload(), {"expires": cache.now() - 1})
         entry = cache.read_entry(cache.key("met", "oslo", 5))
-        self.assertFalse(cache.fresh(entry, 1800))
+        self.assertTrue(cache.fresh(entry, 1800))
 
     def test_an_expires_in_the_future_keeps_the_reading(self):
         cache.save_entry(cache.key("met", "oslo", 5), payload(), {"expires": cache.now() + 600})

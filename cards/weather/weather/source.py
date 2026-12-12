@@ -27,6 +27,7 @@ NETWORK_TROUBLE = (
     urllib.error.URLError,
     TimeoutError,
     OSError,
+    EOFError,
     json.JSONDecodeError,
     LookupError,
     KeyError,
@@ -35,8 +36,18 @@ NETWORK_TROUBLE = (
 )
 
 
-def _auto_place(options: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+def _known_manual_place(options: dict[str, Any]) -> dict[str, Any]:
+    """The manual place without asking the network, else the default."""
+    return config.curated_place(config.manual_place(options)) or config.curated_place(config.DEFAULT["manual"])
+
+
+def _auto_place(options: dict[str, Any], offline: bool = False) -> tuple[dict[str, Any], dict[str, Any]]:
     """(place, what the header should say) for Automatic, falling back to the manual place."""
+    if offline:
+        remembered = geoip.cached(max_age=None)
+        if remembered:
+            return remembered, {"active": True, "fallback": False, "reason": None}
+        return _known_manual_place(options), {"active": True, "fallback": True, "reason": "offline"}
     try:
         place = geoip.locate()
         return place, {"active": True, "fallback": False, "reason": None}
@@ -46,7 +57,7 @@ def _auto_place(options: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]
         try:
             place = config.resolve_place(fallback)
         except NETWORK_TROUBLE:
-            place = config.resolve_place(config.DEFAULT["manual"])
+            place = _known_manual_place(options)
         return place, {"active": True, "fallback": True, "reason": reason}
 
 
@@ -88,8 +99,13 @@ def get_weather(
     force: bool = False,
     offline: bool = False,
     service: str | None = None,
+    header: dict[str, Any] | None = None,
 ) -> tuple[dict[str, Any] | None, bool, str | None]:
-    """(payload, stale, error), never raising for weather, network or configuration trouble."""
+    """(payload, stale, error), never raising for weather, network or configuration trouble.
+
+    `header`, when given, receives the Automatic place and its state, so the card can still title
+    itself when there is no reading.
+    """
     options = config.load()
     service_key = service or options["service"]
     reference = (place or options["place"]).strip() or config.DEFAULT["place"]
@@ -100,7 +116,9 @@ def get_weather(
     resolved: dict[str, Any] | None = None
 
     if reference == config.AUTO:
-        resolved, auto_info = _auto_place(options)
+        resolved, auto_info = _auto_place(options, offline)
+        if header is not None:
+            header.update({"place": resolved.get("name") or "", "auto": auto_info})
         if auto_info.get("fallback"):
             place_error = f"automatic location unavailable: {auto_info.get('reason')}"
         place_ref = f"auto:{float(resolved['latitude']):.2f},{float(resolved['longitude']):.2f}"
@@ -130,7 +148,10 @@ def get_weather(
                 return serve(entry["payload"], True, reason)
             return None, False, place_error or reason
         latitude, longitude = _coords(resolved, entry)
-        limit = ttl if ttl is not None else cache.ttl_for(service_key, latitude, longitude)
+        regional = cache.ttl_for(service_key, latitude, longitude)
+        limit = regional if ttl is None else ttl
+        if service_key == "met":
+            limit = max(limit, regional)  # MET's minimum is theirs, not ours to shorten
         if cache.fresh(entry, limit):
             return serve(entry["payload"], False, None)
 
@@ -139,6 +160,7 @@ def get_weather(
         conditional = {"last_modified": entry["last_modified"]}
 
     retry_after: int | None = None
+    status: int | None = None
     try:
         resolved = resolved or config.resolve_place(reference)
         payload, meta = PROVIDERS[service_key](resolved, days, conditional=conditional)
@@ -155,6 +177,7 @@ def get_weather(
     except NETWORK_TROUBLE as exc:
         message = str(exc) or exc.__class__.__name__
         retry_after = getattr(exc, "retry_after", None)
+        status = getattr(exc, "status", None)
     else:
         payload.update(
             {
@@ -171,7 +194,7 @@ def get_weather(
 
     latitude, longitude = _coords(resolved, entry)
     cache.mark_attempt(
-        entry_key, message, cache.now() + cache.backoff_for(latitude, longitude, retry_after)
+        entry_key, message, cache.now() + cache.backoff_for(latitude, longitude, retry_after, status)
     )
     combined = place_error or message
     if cache.has_payload(entry):
@@ -184,7 +207,9 @@ def options_payload() -> dict[str, Any]:
     current = config.load()
     automatic = current["place"] == config.AUTO
     if automatic:
-        chosen_place = config.resolve_place(config.manual_place(current))
+        manual = config.manual_place(current)
+        # Never geocode just to draw the panel: an unknown name is shown as it was saved.
+        chosen_place = config.curated_place(manual) or {"key": manual, "name": manual, "region": ""}
     else:
         chosen_place = config.curated_place(current["place"]) or {
             "key": current["place"],
