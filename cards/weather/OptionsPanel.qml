@@ -20,9 +20,10 @@ PanelWindow {
     readonly property bool ready: !!(options && options.services && options.places)
     readonly property string base: "cd '" + Quickshell.shellDir + "/cards/weather' && exec python3 -m weather "
 
+    // Never assign `open`: shell.qml binds it to root.optionsOpen, and assigning would break that
+    // binding for good, leaving the panel deaf to the IPC after it was closed once.
     function close() {
-        open = false
-        closed()
+        panel.closed()
     }
 
     function choose(flag, key) {
