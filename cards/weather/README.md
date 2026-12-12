@@ -60,7 +60,7 @@ The saved file is small enough to edit by hand:
 ### Layout
 
 ```
-Weather                         Trondheim
+Trondheim                    SUPER+ALT+W to change
  -1°  Partly cloudy
       feels -4°            stale
 wind 3 km/h  humidity 80%  H 0°  L -6°  09:09–15:11

@@ -25,8 +25,9 @@ CardFrame {
     // inventing a width of its own. The readout is the theme's title size scaled up, not a new size.
     readonly property real dayWidth: (width - 2 * Theme.pad) / 5
 
-    title: "Weather"
-    hint: info ? (info.place || "") : ""
+    // The place is the heading, and the shortcut sits where every other card puts its key hint.
+    title: info && info.place ? info.place : ""
+    hint: "SUPER+ALT+W to change"
     source: info && info.source ? info.source : ""
     updated: info && info.updated ? "updated " + info.updated : ""
     visible: info !== null || failure !== ""
