@@ -94,11 +94,8 @@ CardFrame {
             font.pixelSize: Theme.fontMeta
         }
         Item { Layout.fillWidth: true }
-        Text {
-            text: card.today ? "H " + card.today.high_c + "°  L " + card.today.low_c + "°" : ""
-            color: Theme.fg(0.72)
-            font.pixelSize: Theme.fontMeta
-        }
+        // Today's high and low already sit in the first strip column, so this line carries only the
+        // daylight window: that is what keeps the row inside the frame's width on one line.
         Text {
             text: card.today && card.today.sunrise ? card.today.sunrise + "–" + card.today.sunset : ""
             color: Theme.cyan
