@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import csv
 import json
 import sys
 import unittest
@@ -56,28 +57,22 @@ def response() -> dict:
     }
 
 
-# Every symbol MET documents, without the day/night/polartwilight suffix.
-DOCUMENTED = {
-    "clearsky", "fair", "partlycloudy", "cloudy", "fog",
-    "lightrain", "lightrainshowers", "rain", "rainshowers", "heavyrain", "heavyrainshowers",
-    "lightrainandthunder", "lightrainshowersandthunder", "rainandthunder",
-    "rainshowersandthunder", "heavyrainandthunder", "heavyrainshowersandthunder",
-    "lightsleet", "lightsleetshowers", "sleet", "sleetshowers", "heavysleet", "heavysleetshowers",
-    "lightsleetandthunder", "lightsleetshowersandthunder", "sleetandthunder",
-    "sleetshowersandthunder", "heavysleetandthunder", "heavysleetshowersandthunder",
-    "lightsnow", "lightsnowshowers", "snow", "snowshowers", "heavysnow", "heavysnowshowers",
-    "lightsnowandthunder", "lightsnowshowersandthunder", "snowandthunder",
-    "snowshowersandthunder", "heavysnowandthunder", "heavysnowshowersandthunder",
-}
+def legend() -> list[str]:
+    """MET's own symbol list: github.com/metno/weathericons, weather/legend.csv (one ID has a stray space)."""
+    with open(CARD / "tests" / "data" / "met_legend.csv", encoding="utf-8", newline="") as handle:
+        return [row["Symbol ID"].strip() for row in csv.DictReader(handle)]
 
 
 class Symbols(unittest.TestCase):
-    def test_every_documented_symbol_has_words(self):
-        self.assertEqual(set(met.SYMBOLS), DOCUMENTED)
-        for stem in sorted(DOCUMENTED):
-            short, text = met.describe_symbol(stem)
-            self.assertNotEqual(text, "Unknown", stem)
-            self.assertTrue(short, stem)
+    def test_every_symbol_in_mets_legend_has_words(self):
+        stems = legend()
+        self.assertGreaterEqual(len(stems), 41)
+        unknown = [stem for stem in stems if met.describe_symbol(f"{stem}_day")[1] == "Unknown"]
+        self.assertEqual(unknown, [])
+
+    def test_only_the_two_single_s_aliases_are_outside_the_legend(self):
+        self.assertEqual(set(met.SYMBOLS) - set(legend()),
+                         {"lightsleetshowersandthunder", "lightsnowshowersandthunder"})
 
     def test_the_thunder_showers_that_used_to_be_unknown_are_named(self):
         self.assertEqual(met.describe_symbol("sleetshowersandthunder_day"),

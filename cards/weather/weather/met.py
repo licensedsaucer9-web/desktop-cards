@@ -30,8 +30,8 @@ CONTACT = os.environ.get("WEATHER_CONTACT", "").strip()
 USER_AGENT = f"{APP} (contact: {CONTACT})" if CONTACT else APP
 
 # MET symbol_code stems -> (short word for the strip, full text). The _day/_night/_polartwilight
-# suffix is stripped before the lookup, so one entry covers all three. The list is the complete set
-# MET documents; `SYMBOL_STEMS` below is the same keys, which the tests walk to prove it.
+# suffix is stripped before the lookup, so one entry covers all three. The tests walk MET's
+# legend.csv (a copy is in tests/data) to prove every code it lists is covered.
 SYMBOLS: dict[str, tuple[str, str]] = {
     "clearsky": ("Clear", "Clear sky"),
     "fair": ("Fair", "Fair"),
@@ -75,6 +75,9 @@ SYMBOLS: dict[str, tuple[str, str]] = {
     "heavysnowandthunder": ("Storm", "Heavy snow and thunder"),
     "heavysnowshowersandthunder": ("Storm", "Heavy snow showers and thunder"),
 }
+# MET's own codes for these two have a double s (see their legend.csv); both spellings are accepted.
+SYMBOLS["lightssleetshowersandthunder"] = SYMBOLS["lightsleetshowersandthunder"]
+SYMBOLS["lightssnowshowersandthunder"] = SYMBOLS["lightsnowshowersandthunder"]
 
 SYMBOL_STEMS = tuple(SYMBOLS)
 
