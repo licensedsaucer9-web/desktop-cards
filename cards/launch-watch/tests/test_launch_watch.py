@@ -528,6 +528,32 @@ class GetLaunchesTests(CacheTestCase):
         self.assertIn("No launches returned", error)
         self.assertEqual(len(source.read_cache()[0]), len(self.launches))
 
+    def test_a_half_failed_fetch_keeps_the_other_half_and_says_so(self):
+        upcoming = make_launch(id="next", minutes_from_now=600)
+        source.write_cache([*self.launches, upcoming])
+        self.set_fetched_at(datetime.now(timezone.utc) - timedelta(hours=5))
+        limited = urllib.error.HTTPError("url", 429, "Too Many Requests", None, None)
+
+        def endpoint(url, limit, timeout):
+            if url == source.API_UPCOMING:
+                raise limited
+            return self.launches
+
+        with mock.patch.object(source, "_fetch_endpoint", side_effect=endpoint) as fetch:
+            first = source.get_launches(limit=3)
+            again = source.get_launches(limit=3)  # the card's next 30 s run
+        for rows, stale, error in (first, again):
+            self.assertIn("next", [item.id for item in rows])
+            self.assertTrue(stale)
+            self.assertIn("Rate limited", error)
+        self.assertEqual(fetch.call_count, 2)  # one per endpoint: no hammering the 15 req/h limit
+
+        # ...but it retries long before the two-hour TTL is up.
+        self.set_fetched_at(datetime.now(timezone.utc) - timedelta(minutes=16))
+        with mock.patch.object(source, "_fetch_endpoint", return_value=[upcoming]):
+            _, stale, error = source.get_launches(limit=3)
+        self.assertEqual((stale, error), (False, None))
+
     def test_successful_fetch_writes_the_cache(self):
         with mock.patch.object(source, "fetch_remote", return_value=self.launches):
             source.get_launches(limit=3)

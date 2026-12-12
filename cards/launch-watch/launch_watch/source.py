@@ -26,6 +26,8 @@ API_ROOT = "https://ll.thespacedevs.com/2.3.0/launches"
 API_PREVIOUS = f"{API_ROOT}/previous/"
 API_UPCOMING = f"{API_ROOT}/upcoming/"
 DEFAULT_TTL = 7200
+# A snapshot with one endpoint missing is retried sooner, but not on every 30 s run.
+PARTIAL_RETRY = 900
 USER_AGENT = "launch-watch/0.1 (+https://github.com/)"
 
 # How far ahead the card looks. Anything further out is usually still a
@@ -107,17 +109,33 @@ def _fetch_endpoint(url: str, limit: int, timeout: float) -> list[Launch]:
     return out
 
 
+def _key(launch: Launch) -> str:
+    return launch.id or f"{launch.net}|{launch.name}"
+
+
+def _describe(exc: Exception) -> str:
+    if isinstance(exc, urllib.error.HTTPError):
+        if exc.code == 429:
+            return "Rate limited by Launch Library 2 (15 req/h)"
+        return f"HTTP {exc.code} from Launch Library 2"
+    return f"Request failed: {exc}"
+
+
 def fetch_remote(
-    recent_limit: int = 6, upcoming_limit: int = 30, timeout: float = 20.0
+    recent_limit: int = 6,
+    upcoming_limit: int = 30,
+    timeout: float = 20.0,
+    errors: list[Exception] | None = None,
 ) -> list[Launch]:
     """Merge past and upcoming launches, newest first.
 
     Deduplicated by id: LL2 leaves a launch in ``/upcoming/`` for a while after
     it flies, so the same record comes back from both endpoints. One endpoint
-    failing is survivable as long as the other returns something.
+    failing is survivable as long as the other returns something; pass ``errors``
+    to learn about it.
     """
     merged: dict[str, Launch] = {}
-    errors: list[Exception] = []
+    errors = [] if errors is None else errors
 
     for url, depth in ((API_PREVIOUS, recent_limit), (API_UPCOMING, upcoming_limit)):
         try:
@@ -126,15 +144,14 @@ def fetch_remote(
             errors.append(exc)
             continue
         for launch in batch:
-            key = launch.id or f"{launch.net}|{launch.name}"
-            merged.setdefault(key, launch)
+            merged.setdefault(_key(launch), launch)
 
     if not merged and errors:
         raise errors[0]
     return sorted(merged.values(), key=lambda item: item.net_epoch, reverse=True)
 
 
-def write_cache(launches: list[Launch]) -> None:
+def write_cache(launches: list[Launch], error: str | None = None) -> None:
     path = cache_path()
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -143,6 +160,7 @@ def write_cache(launches: list[Launch]) -> None:
             json.dumps(
                 {
                     "fetched_at": datetime.now(timezone.utc).isoformat(),
+                    "error": error,
                     "launches": [item.to_dict() for item in launches],
                 },
                 indent=2,
@@ -176,6 +194,14 @@ def read_cache() -> tuple[list[Launch], str | None]:
         except TypeError:
             continue
     return out, raw.get("fetched_at")
+
+
+def cached_error() -> str | None:
+    """Why the snapshot on disk is incomplete, or None."""
+    try:
+        return json.loads(cache_path().read_text(encoding="utf-8")).get("error")
+    except (OSError, json.JSONDecodeError):
+        return None
 
 
 def updated_label() -> str:
@@ -245,23 +271,19 @@ def get_launches(
             return select(cached, limit), age is not None and age > ttl, None
         return [], False, "Offline mode (no cached launches)"
 
+    partial = cached_error()
+    if partial:
+        ttl = min(ttl, PARTIAL_RETRY)
     if not force and cached and age is not None and age <= ttl:
-        return select(cached, limit), False, None
+        return select(cached, limit), partial is not None, partial
 
+    errors: list[Exception] = []
     try:
         # Fetch deeper than we display so the cache keeps enough history to
         # keep the list filled for the whole two-hour TTL.
-        fresh = fetch_remote(recent_limit=max(limit, 6))
-    except urllib.error.HTTPError as exc:
-        if exc.code == 429:
-            error = "Rate limited by Launch Library 2 (15 req/h)"
-        else:
-            error = f"HTTP {exc.code} from Launch Library 2"
-        if cached:
-            return select(cached, limit), True, error
-        return [], False, error
+        fresh = fetch_remote(recent_limit=max(limit, 6), errors=errors)
     except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError) as exc:
-        error = f"Request failed: {exc}"
+        error = _describe(exc)
         if cached:
             return select(cached, limit), True, error
         return [], False, error
@@ -271,5 +293,12 @@ def get_launches(
             return select(cached, limit), True, "No launches returned"
         return [], False, "No launches returned"
 
-    write_cache(fresh)
-    return select(fresh, limit), False, None
+    error = _describe(errors[0]) if errors else None
+    if error:
+        # One endpoint failed: keep what the cache knew about its launches.
+        known = {_key(item) for item in fresh}
+        fresh = fresh + [item for item in cached if _key(item) not in known]
+        fresh.sort(key=lambda item: item.net_epoch, reverse=True)
+
+    write_cache(fresh, error)
+    return select(fresh, limit), error is not None, error
