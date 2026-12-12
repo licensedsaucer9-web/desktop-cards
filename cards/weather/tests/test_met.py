@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import csv
+import importlib
 import json
+import os
 import sys
 import unittest
 from unittest import mock
@@ -13,7 +15,7 @@ from pathlib import Path
 CARD = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(CARD))
 
-from weather import met, net, sun  # noqa: E402
+from weather import geoip, met, net, openmeteo, sun  # noqa: E402
 
 TRONDHEIM = {
     "name": "Trondheim",
@@ -156,16 +158,39 @@ class Payload(unittest.TestCase):
 class Request(unittest.TestCase):
     """The request itself: identification, caching headers, and a 304 passed back to the caller."""
 
-    def test_user_agent_names_the_card_and_never_the_private_repository(self):
-        self.assertTrue(met.USER_AGENT.startswith("desktop-cards-weather/"))
-        self.assertNotIn("github.com", met.USER_AGENT)
+    def sent_user_agent(self, contact=None):
+        """The header MET would receive with WEATHER_CONTACT set to `contact` (None: unset)."""
+        self.addCleanup(importlib.reload, met)  # leave the module as the rest of the suite found it
+        with mock.patch.dict("os.environ"):
+            os.environ.pop("WEATHER_CONTACT", None)
+            if contact is not None:
+                os.environ["WEATHER_CONTACT"] = contact
+            importlib.reload(met)
+        body = json.dumps(response()).encode("utf-8")
+        with mock.patch.object(met.net, "get", return_value=(body, {})) as get:
+            met.fetch(TRONDHEIM, 5)
+        return get.call_args.args[1]["User-Agent"]
 
-    def test_a_contact_in_the_environment_is_sent(self):
-        with mock.patch.dict("os.environ", {"WEATHER_CONTACT": "someone@example.org"}):
-            import importlib
-            self.assertIn("someone@example.org", importlib.reload(met).USER_AGENT)
-        import importlib
-        importlib.reload(met)   # leave the module exactly as the rest of the suite found it
+    def test_the_default_user_agent_gives_the_public_repository_as_contact(self):
+        for unset in (None, "", "   "):
+            with self.subTest(contact=unset):
+                self.assertEqual(
+                    self.sent_user_agent(unset),
+                    "desktop-cards-weather/1.0 (contact: https://github.com/licensedsaucer9-web/desktop-cards)",
+                )
+
+    def test_a_contact_in_the_environment_replaces_the_default(self):
+        agent = self.sent_user_agent("someone@example.org")
+        self.assertEqual(agent, "desktop-cards-weather/1.0 (contact: someone@example.org)")
+
+    def test_the_contact_is_sent_to_met_only(self):
+        # ipwho.is is told the public address and nothing else; a personal contact must not follow.
+        self.sent_user_agent("someone@example.org")
+        for module in (geoip, openmeteo):
+            self.addCleanup(importlib.reload, module)
+            with mock.patch.dict("os.environ", {"WEATHER_CONTACT": "someone@example.org"}):
+                importlib.reload(module)
+            self.assertNotIn("someone@example.org", module.USER_AGENT)
 
     def test_fetch_returns_the_body_with_its_cache_headers(self):
         body = json.dumps(response()).encode("utf-8")

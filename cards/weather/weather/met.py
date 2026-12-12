@@ -2,7 +2,7 @@
 
 MET's terms ask every client to identify itself with a contact in the User-Agent, to honour their
 caching headers, and not to refetch before they say the data is stale; the cache module enforces
-the last two, and the User-Agent names this card plus whatever contact `WEATHER_CONTACT` holds. The
+the last two, and the User-Agent names this card plus a contact: the repository, or `WEATHER_CONTACT` when set. The
 compact response has no apparent temperature and no daylight window, so the first is computed from
 temperature, wind and humidity (the Australian BoM formula) and the second from the sun's position.
 Times come back in UTC, so they are converted here and the QML never sees a `Z`.
@@ -23,11 +23,12 @@ from weather.models import WEEKDAYS
 
 FORECAST_URL = "https://api.met.no/weatherapi/locationforecast/2.0/compact"
 
-# MET wants an app name plus somewhere a person can be reached. The repository is private, so a
-# GitHub URL would not be a contact: set WEATHER_CONTACT to the address you want MET to write to.
+# MET wants an app name plus somewhere a person can be reached. The public repository is that place by
+# default; WEATHER_CONTACT replaces it (a fork, or an address you would rather MET wrote to).
 APP = "desktop-cards-weather/1.0"
-CONTACT = os.environ.get("WEATHER_CONTACT", "").strip()
-USER_AGENT = f"{APP} (contact: {CONTACT})" if CONTACT else APP
+REPOSITORY = "https://github.com/licensedsaucer9-web/desktop-cards"
+CONTACT = os.environ.get("WEATHER_CONTACT", "").strip() or REPOSITORY
+USER_AGENT = f"{APP} (contact: {CONTACT})"
 
 # MET symbol_code stems -> (short word for the strip, full text). The _day/_night/_polartwilight
 # suffix is stripped before the lookup, so one entry covers all three. The tests walk MET's

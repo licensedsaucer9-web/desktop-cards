@@ -36,15 +36,16 @@ MET's terms are the reason the numbers below are not negotiable:
 - Every entry is keyed by **service, place and day count**, so a failure for a newly chosen place can never show the
   previous place's weather; `--days` cannot poison the card's cache either.
 
-MET also wants a reachable contact in the `User-Agent`. This repository is private, so a GitHub URL would not be one:
-set `WEATHER_CONTACT` to the address you want MET to write to (an env var is enough, nothing is committed):
+MET also wants a reachable contact in the `User-Agent`. By default the card gives this repository,
+<https://github.com/licensedsaucer9-web/desktop-cards>. To be reached elsewhere (a fork, a personal address), set
+`WEATHER_CONTACT`; it replaces the default and is sent to MET only:
 
 ```bash
-WEATHER_CONTACT=you@example.org weather --force
+WEATHER_CONTACT=you@example.org weather
 ```
 
-Without it the card identifies itself by name only. The card only sees the variable if it is set in Quickshell's own
-environment (the one it is started from); exporting it in a shell affects only the command line.
+The card only sees the variable if it is set in Quickshell's own environment (the one it is started from); exporting
+it in a shell affects only the command line.
 
 ## Usage
 
