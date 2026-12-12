@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import os
 import unittest
+import urllib.error
 from datetime import datetime, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -132,6 +134,26 @@ class ProvidersTests(unittest.TestCase):
             self.assertEqual(res.plan, "free")
             self.assertEqual(res.windows[0].remaining_pct, 97.0)
             self.assertEqual(res.windows[0].window_label, "30d")
+
+    def test_codex_fallback_after_an_api_failure_is_marked_stale(self) -> None:
+        line = {"payload": {"rate_limits": {"primary": {"used_percent": 3.0, "window_minutes": 300}}}}
+        with TemporaryDirectory() as tmp:
+            sessions = Path(tmp) / "sessions"
+            sessions.mkdir()
+            (sessions / "rollout-1.jsonl").write_text(json.dumps(line), encoding="utf-8")
+            os.utime(sessions / "rollout-1.jsonl", (1_700_000_000, 1_700_000_000))
+            (Path(tmp) / "auth.json").write_text(json.dumps({"tokens": {"access_token": "t"}}), encoding="utf-8")
+            expired = urllib.error.HTTPError("u", 401, "expired", None, None)
+            with mock.patch.dict("os.environ", {"CODEX_HOME": tmp}), \
+                    mock.patch("urllib.request.urlopen", side_effect=expired):
+                res = codex.fetch()
+                (Path(tmp) / "auth.json").unlink()
+                no_login = codex.fetch()
+        self.assertFalse(no_login.stale)  # the log is the designed source without a token
+        self.assertTrue(res.stale)
+        self.assertIsNone(res.error)
+        self.assertIn("401", res.extra["api_fallback_reason"])
+        self.assertTrue(res.fetched_at.startswith("2023-11-14"), res.fetched_at)  # the log's age, not now
 
     def test_agy_parses_json_output(self) -> None:
         sample = {

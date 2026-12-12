@@ -6,6 +6,7 @@ import json
 import os
 import urllib.error
 import urllib.request
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -142,12 +143,14 @@ def _fetch_local_session() -> ProviderUsage | None:
                     plan=rl.get("plan_type"),
                     windows=windows,
                     source="local-session",
+                    fetched_at=datetime.fromtimestamp(path.stat().st_mtime, tz=timezone.utc).isoformat(),
                 )
     return None
 
 
 def fetch(offline: bool = False) -> ProviderUsage:
     api_err: str | None = None
+    api_failed = False
     if not offline:
         try:
             token, account_id = _load_auth()
@@ -156,13 +159,16 @@ def fetch(offline: bool = False) -> ProviderUsage:
             api_err = "No access_token in ~/.codex/auth.json"
         except urllib.error.HTTPError as exc:
             api_err = f"HTTP {exc.code} from Codex usage API"
+            api_failed = True
         except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError) as exc:
             api_err = f"Codex API failed: {exc}"
+            api_failed = True
 
     local = _fetch_local_session()
     if local is not None:
         if api_err:
             local.extra["api_fallback_reason"] = api_err
+        local.stale = api_failed
         return local
 
     return ProviderUsage(
