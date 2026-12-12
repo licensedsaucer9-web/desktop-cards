@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import sys
 import unittest
+from unittest import mock
 from datetime import date
 from pathlib import Path
 
@@ -105,6 +106,48 @@ class Payload(unittest.TestCase):
     def test_an_empty_forecast_raises(self):
         with self.assertRaises(ValueError):
             met.build_payload({"properties": {"timeseries": []}}, TRONDHEIM)
+
+
+class Search(unittest.TestCase):
+    """The geocoder behind the panel's place search (recorded response, no network)."""
+
+    HIT = {
+        "id": 2028462,
+        "name": "Ulaanbaatar",
+        "admin1": "Ulaanbaatar",
+        "country": "Mongolia",
+        "latitude": 47.90771,
+        "longitude": 106.88324,
+        "timezone": "Asia/Ulaanbaatar",
+    }
+
+    def test_hits_become_place_records(self):
+        import weather.openmeteo as openmeteo
+        with mock.patch.object(openmeteo, "_get_json", return_value={"results": [self.HIT]}):
+            hits = openmeteo.search_places("Ulan Bator")
+        self.assertEqual(len(hits), 1)
+        self.assertEqual(hits[0]["name"], "Ulaanbaatar")
+        self.assertEqual(hits[0]["region"], "Ulaanbaatar, Mongolia")
+        self.assertEqual(hits[0]["timezone"], "Asia/Ulaanbaatar")
+        self.assertEqual(hits[0]["id"], 2028462)
+
+    def test_no_hits_is_an_empty_list(self):
+        import weather.openmeteo as openmeteo
+        with mock.patch.object(openmeteo, "_get_json", return_value={}):
+            self.assertEqual(openmeteo.search_places("Atlantis"), [])
+
+    def test_lookup_by_id(self):
+        import weather.openmeteo as openmeteo
+        with mock.patch.object(openmeteo, "_get_json", return_value=self.HIT):
+            place = openmeteo.place_by_id(2028462)
+        self.assertEqual(place["name"], "Ulaanbaatar")
+        self.assertEqual(place["latitude"], 47.90771)
+
+    def test_unknown_id_raises(self):
+        import weather.openmeteo as openmeteo
+        with mock.patch.object(openmeteo, "_get_json", return_value={}):
+            with self.assertRaises(LookupError):
+                openmeteo.place_by_id(1)
 
 
 class Daylight(unittest.TestCase):

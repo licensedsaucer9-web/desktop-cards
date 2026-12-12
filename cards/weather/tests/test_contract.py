@@ -29,6 +29,23 @@ class Contract(unittest.TestCase):
             - qml_contract.json_keys(produced)
         self.assertEqual(missing, set())
 
+    def test_the_panel_reads_only_fields_the_producer_prints(self):
+        with mock.patch("builtins.print") as printed:
+            cli.main(["--options"])
+        options = json.loads(printed.call_args[0][0])
+
+        hit = {"id": 1, "name": "Ulaanbaatar", "region": "Ulaanbaatar, Mongolia",
+               "latitude": 47.9, "longitude": 106.9, "timezone": "Asia/Ulaanbaatar"}
+        with mock.patch.object(cli.openmeteo, "search_places", return_value=[hit]), \
+                mock.patch("builtins.print") as printed:
+            cli.main(["--search-place", "Ulan Bator"])
+        search = json.loads(printed.call_args[0][0])
+
+        roots = [r"panel\.options", r"modelData"]
+        missing = qml_contract.qml_reads(CARD / "OptionsPanel.qml", roots) \
+            - (qml_contract.json_keys(options) | qml_contract.json_keys(search))
+        self.assertEqual(missing, set())
+
 
 if __name__ == "__main__":
     unittest.main()

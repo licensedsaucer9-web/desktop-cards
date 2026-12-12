@@ -9,7 +9,9 @@ card's footer says `met.no`. Both models refresh every ten to fifteen minutes, s
 minutes**; the panel re-runs every thirty seconds and is served from that cache.
 
 The place is **Trondheim** unless you choose another one. Five Norwegian places are curated with their coordinates and
-time zone, so the first run needs no geocoder; a free-form `--place` is still looked up by Open-Meteo's geocoder.
+time zone, so the first run needs no geocoder, and the options panel can find **any place in the world** with
+Open-Meteo's geocoder (it works whatever service you read the weather from). A searched place is stored with its
+coordinates, so it keeps working when the geocoder is unreachable.
 
 ## Usage
 
@@ -24,7 +26,9 @@ weather --days 3              # Shorter strip
 
 weather --options             # The choices and the current selection, as JSON (the panel)
 weather --set-service met     # Save the service to use from now on
-weather --set-place oslo      # Save the place to use from now on
+weather --set-place oslo      # Save a built-in place, or any name the geocoder knows
+weather --search-place "Ulan Bator"   # Places matching a query, as JSON (the panel)
+weather --set-place-id 2028462        # Save one of those results by id
 ```
 
 `--json` prints everything the card reads, already formatted for display: temperatures as whole degrees, times as
@@ -51,10 +55,21 @@ highlights the current choices, and applies a click at once: the producer saves 
 `$XDG_CONFIG_HOME/desktop-cards/weather.json` and the card refetches. Escape closes the panel — while it is open it
 holds the keyboard, because that is what a dialog is for.
 
-The saved file is small enough to edit by hand:
+The place search at the bottom of the panel is not limited to the curated list: type a name, press Enter, and the
+matches come from Open-Meteo's geocoder anywhere in the world. Choosing one stores it next to the built-in places, so
+it is offered again from then on (and still resolves with no network).
+
+The saved file is small enough to edit by hand; a searched place is stored once, under a slug key:
 
 ```json
-{"service": "met", "place": "trondheim"}
+{
+  "service": "met",
+  "place": "ulaanbaatar",
+  "places": {
+    "ulaanbaatar": {"name": "Ulaanbaatar", "region": "Ulaanbaatar, Mongolia",
+                    "latitude": 47.90771, "longitude": 106.88324, "timezone": "Asia/Ulaanbaatar"}
+  }
+}
 ```
 
 ### Layout
@@ -95,5 +110,6 @@ Standard library only, no new dependency, and the network is stubbed throughout:
 
 They cover the WMO and MET symbol wording (including unknown codes), the time and weekday formatting, the payloads
 built from recorded responses, the text renderer, the daylight calculation against known Oslo times and polar night,
-the options store, both services' dispatch, every cache branch (fresh, forced, offline, failed refresh, corrupt
-cache) and a contract test that the QML only reads fields the producer's JSON actually contains.
+the options store (including a searched place kept without the geocoder), the geocoder's hits and id lookup, both
+services' dispatch, every cache branch (fresh, forced, offline, failed refresh, corrupt cache) and contract tests that
+the card and the panel only read fields the producer's JSON actually contains.

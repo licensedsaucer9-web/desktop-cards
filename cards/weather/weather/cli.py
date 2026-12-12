@@ -4,10 +4,13 @@ from __future__ import annotations
 
 import argparse
 import json
+import urllib.error
 
-from weather import config
+from weather import config, openmeteo
 from weather.render import render
 from weather.source import DEFAULT_TTL, get_weather, options_payload
+
+NETWORK_TROUBLE = (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError, ValueError)
 
 
 def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -27,22 +30,57 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--options", action="store_true", help="Print the choices and the selection as JSON.")
     parser.add_argument("--set-service", choices=[entry["key"] for entry in config.SERVICES], default=None,
                         help="Save the service to use from now on.")
-    parser.add_argument("--set-place", default=None, help="Save the place to use from now on.")
+    parser.add_argument("--set-place", default=None,
+                        help="Save a built-in place, or any place name the geocoder knows.")
+    parser.add_argument("--set-place-id", default=None,
+                        help="Save a place from a `--search-place` result by its id.")
+    parser.add_argument("--search-place", default=None, metavar="QUERY",
+                        help="Find places anywhere in the world and print them as JSON.")
     return parser.parse_args(argv)
+
+
+def _search(query: str) -> int:
+    try:
+        results = openmeteo.search_places(query)
+        out = {"query": query, "results": results, "error": None}
+    except NETWORK_TROUBLE as exc:
+        out = {"query": query, "results": [], "error": str(exc) or exc.__class__.__name__}
+    print(json.dumps(out, indent=2))
+    return 0
+
+
+def _select(args: argparse.Namespace) -> int:
+    """Apply a saved choice, reporting trouble instead of writing a broken one."""
+    try:
+        if args.set_place_id:
+            config.remember_place(openmeteo.place_by_id(args.set_place_id))
+        if args.set_place:
+            known = config.curated_place(args.set_place)
+            if known:
+                config.save({"place": known["key"]})
+            else:
+                config.remember_place(openmeteo.search_places(args.set_place, count=1)[0])
+        if args.set_service:
+            config.save({"service": args.set_service})
+    except NETWORK_TROUBLE as exc:
+        print(json.dumps({"error": str(exc) or exc.__class__.__name__}, indent=2))
+        return 1
+    except LookupError as exc:
+        print(json.dumps({"error": str(exc)}, indent=2))
+        return 1
+    print(json.dumps(options_payload(), indent=2))
+    return 0
 
 
 def main(argv: list[str] | None = None) -> int:
     args = _parse_args(argv)
 
-    if args.set_service or args.set_place or args.options:
-        if args.set_service or args.set_place:
-            config.save(
-                {
-                    key: value
-                    for key, value in (("service", args.set_service), ("place", args.set_place))
-                    if value
-                }
-            )
+    if args.search_place:
+        return _search(args.search_place)
+
+    if args.set_service or args.set_place or args.set_place_id or args.options:
+        if args.set_service or args.set_place or args.set_place_id:
+            return _select(args)
         print(json.dumps(options_payload(), indent=2))
         return 0
 

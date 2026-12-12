@@ -20,6 +20,10 @@ PanelWindow {
     readonly property bool ready: !!(options && options.services && options.places)
     readonly property string base: "cd '" + Quickshell.shellDir + "/cards/weather' && exec python3 -m weather "
 
+    property var results: []
+    property bool searching: false
+    property string searched: ""
+
     // Never assign `open`: shell.qml binds it to root.optionsOpen, and assigning would break that
     // binding for good, leaving the panel deaf to the IPC after it was closed once.
     function close() {
@@ -30,6 +34,21 @@ PanelWindow {
         if (setter.running || key === "") return
         setter.pending = flag + " '" + key + "'"
         setter.running = true
+    }
+
+    // Any place in the world: the geocoder answers, the producer stores the hit so the card
+    // keeps working for it even when the geocoder is unreachable later.
+    function search(text) {
+        var q = text.trim()
+        if (q.length < 2 || finder.running) return
+        panel.searching = true
+        panel.searched = q
+        finder.query = q
+        finder.running = true
+    }
+
+    function quote(text) {
+        return "'" + text.replace(/'/g, "'\\''") + "'"
     }
 
     visible: open
@@ -75,7 +94,26 @@ PanelWindow {
                 } catch (e) {
                     src.refresh()
                 }
+                panel.results = []
+                panel.searched = ""
                 panel.applied()
+            }
+        }
+    }
+
+    Process {
+        id: finder
+        property string query: ""
+        command: ["bash", "-c", panel.base + "--search-place " + panel.quote(finder.query)]
+        running: false
+        stdout: StdioCollector {
+            onStreamFinished: {
+                panel.searching = false
+                try {
+                    panel.results = JSON.parse(this.text).results || []
+                } catch (e) {
+                    panel.results = []
+                }
             }
         }
     }
@@ -208,6 +246,90 @@ PanelWindow {
                             anchors.fill: parent
                             cursorShape: Qt.PointingHandCursor
                             onClicked: panel.choose("--set-place", modelData.key)
+                        }
+                    }
+                }
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                Layout.topMargin: 4
+
+                Rectangle {
+                    Layout.fillWidth: true
+                    implicitHeight: 26
+                    radius: 6
+                    color: Theme.fg(0.04)
+                    border.width: 1
+                    border.color: query.activeFocus ? Theme.accent : Theme.borderColor
+
+                    Text {
+                        anchors.verticalCenter: parent.verticalCenter
+                        anchors.left: parent.left
+                        anchors.leftMargin: 8
+                        visible: query.text === ""
+                        text: "Search any place — Ulan Bator, …"
+                        color: Theme.fg(0.35)
+                        font.pixelSize: Theme.fontBody
+                    }
+                    TextInput {
+                        id: query
+                        anchors.fill: parent
+                        anchors.leftMargin: 8
+                        anchors.rightMargin: 8
+                        verticalAlignment: TextInput.AlignVCenter
+                        color: Theme.fg(0.90)
+                        font.pixelSize: Theme.fontBody
+                        selectByMouse: true
+                        clip: true
+                        onAccepted: panel.search(text)
+                        Keys.onEscapePressed: panel.close()
+                    }
+                }
+
+                Text {
+                    text: panel.searching ? "searching…" : "↵"
+                    color: Theme.fg(0.40)
+                    font.pixelSize: Theme.fontMeta
+                }
+            }
+
+            Text {
+                Layout.fillWidth: true
+                visible: panel.results.length === 0 && panel.searched !== "" && !panel.searching
+                text: "no place called “" + panel.searched + "”"
+                color: Theme.red
+                font.pixelSize: Theme.fontMeta
+            }
+
+            Flow {
+                Layout.fillWidth: true
+                spacing: 6
+
+                Repeater {
+                    model: panel.results
+                    delegate: Rectangle {
+                        required property var modelData
+
+                        implicitWidth: foundText.implicitWidth + 2 * 8
+                        implicitHeight: foundText.implicitHeight + 2 * 4
+                        radius: 6
+                        color: Theme.fg(0.04)
+                        border.width: 1
+                        border.color: Theme.borderColor
+
+                        Text {
+                            id: foundText
+                            anchors.centerIn: parent
+                            text: modelData.region ? modelData.name + ", " + modelData.region
+                                                   : modelData.name
+                            color: Theme.fg(0.80)
+                            font.pixelSize: Theme.fontBody
+                        }
+                        MouseArea {
+                            anchors.fill: parent
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: panel.choose("--set-place-id", String(modelData.id))
                         }
                     }
                 }

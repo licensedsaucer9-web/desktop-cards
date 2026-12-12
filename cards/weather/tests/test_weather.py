@@ -273,6 +273,50 @@ class Cli(Isolated):
         self.assertEqual(config.load()["place"], "tromso")
         self.assertEqual(json.loads(printed.call_args[0][0])["place"]["key"], "tromso")
 
+    def test_search_prints_the_hits(self):
+        hits = [{"id": 2028462, "name": "Ulaanbaatar", "region": "Ulaanbaatar, Mongolia",
+                 "latitude": 47.9, "longitude": 106.9, "timezone": "Asia/Ulaanbaatar"}]
+        with mock.patch.object(cli.openmeteo, "search_places", return_value=hits), \
+                mock.patch("builtins.print") as printed:
+            self.assertEqual(cli.main(["--search-place", "Ulan Bator"]), 0)
+        out = json.loads(printed.call_args[0][0])
+        self.assertEqual(out["query"], "Ulan Bator")
+        self.assertEqual(out["results"][0]["id"], 2028462)
+        self.assertIsNone(out["error"])
+
+    def test_search_reports_network_trouble_in_the_json(self):
+        with mock.patch.object(cli.openmeteo, "search_places", side_effect=OSError("offline")), \
+                mock.patch("builtins.print") as printed:
+            self.assertEqual(cli.main(["--search-place", "Oslo"]), 0)
+        out = json.loads(printed.call_args[0][0])
+        self.assertEqual(out["results"], [])
+        self.assertIn("offline", out["error"])
+
+    def test_set_place_id_stores_the_hit_and_selects_it(self):
+        hit = {"id": 2028462, "name": "Ulaanbaatar", "region": "Ulaanbaatar, Mongolia",
+               "latitude": 47.9, "longitude": 106.9, "timezone": "Asia/Ulaanbaatar"}
+        with mock.patch.object(cli.openmeteo, "place_by_id", return_value=hit), \
+                mock.patch("builtins.print") as printed:
+            self.assertEqual(cli.main(["--set-place-id", "2028462"]), 0)
+        self.assertEqual(config.load()["place"], "ulaanbaatar")
+        options = json.loads(printed.call_args[0][0])
+        self.assertEqual(options["place"]["name"], "Ulaanbaatar")
+
+    def test_set_place_can_be_any_place_name(self):
+        hit = {"id": 1, "name": "Ulaanbaatar", "region": "Ulaanbaatar, Mongolia",
+               "latitude": 47.9, "longitude": 106.9, "timezone": "Asia/Ulaanbaatar"}
+        with mock.patch.object(cli.openmeteo, "search_places", return_value=[hit]) as search, \
+                mock.patch("builtins.print"):
+            self.assertEqual(cli.main(["--set-place", "Ulan Bator"]), 0)
+        search.assert_called_once()
+        self.assertEqual(config.load()["place"], "ulaanbaatar")
+
+    def test_set_place_id_reports_an_unknown_id(self):
+        with mock.patch.object(cli.openmeteo, "place_by_id", side_effect=LookupError("unknown place id: 1")), \
+                mock.patch("builtins.print") as printed:
+            self.assertEqual(cli.main(["--set-place-id", "1"]), 1)
+        self.assertIn("unknown place id", json.loads(printed.call_args[0][0])["error"])
+
     def test_set_service_saves_the_choice(self):
         with mock.patch("builtins.print"):
             cli.main(["--set-service", "open-meteo"])

@@ -142,7 +142,7 @@ def options_payload() -> dict[str, Any]:
         "services": [dict(entry) for entry in config.SERVICES],
         "places": [
             {"key": place["key"], "name": place["name"], "region": place["region"]}
-            for place in config.PLACES
+            for place in config.all_places()
         ],
         "defaults": dict(config.DEFAULT),
     }

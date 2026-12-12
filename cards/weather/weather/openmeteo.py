@@ -11,6 +11,7 @@ from weather.models import build_payload
 
 FORECAST_URL = "https://api.open-meteo.com/v1/forecast"
 GEOCODE_URL = "https://geocoding-api.open-meteo.com/v1/search"
+GEOCODE_ID_URL = "https://geocoding-api.open-meteo.com/v1/get"
 USER_AGENT = "desktop-cards-weather/0.1"
 
 CURRENT_FIELDS = (
@@ -28,24 +29,44 @@ def _get_json(url: str, timeout: float) -> Any:
         return json.loads(response.read().decode("utf-8"))
 
 
+def _place(hit: dict[str, Any]) -> dict[str, Any]:
+    """One geocoder hit as the record the options and the forecast use."""
+    region = ", ".join(bit for bit in (hit.get("admin1"), hit.get("country")) if bit)
+    return {
+        "id": hit.get("id"),
+        "name": hit.get("name") or "",
+        "region": region,
+        "latitude": float(hit["latitude"]),
+        "longitude": float(hit["longitude"]),
+        "timezone": hit.get("timezone") or "UTC",
+    }
+
+
+def search_places(query: str, count: int = 8, timeout: float = 20.0) -> list[dict[str, Any]]:
+    """Places matching a free-form query, anywhere in the world; [] when nothing matches."""
+    params = urllib.parse.urlencode(
+        {"name": query, "count": count, "language": "en", "format": "json"}
+    )
+    payload = _get_json(f"{GEOCODE_URL}?{params}", timeout)
+    return [_place(hit) for hit in payload.get("results") or [] if hit.get("latitude") is not None]
+
+
+def place_by_id(place_id: int | str, timeout: float = 20.0) -> dict[str, Any]:
+    """The place a search result identified by id, or LookupError."""
+    params = urllib.parse.urlencode({"id": place_id, "language": "en", "format": "json"})
+    hit = _get_json(f"{GEOCODE_ID_URL}?{params}", timeout)
+    if not isinstance(hit, dict) or hit.get("latitude") is None:
+        raise LookupError(f"unknown place id: {place_id}")
+    return _place(hit)
+
+
 def geocode(place: str, timeout: float = 20.0) -> tuple[str, str, float, float, str]:
     """(name, region, latitude, longitude, timezone) for a place name, or LookupError."""
-    query = urllib.parse.urlencode(
-        {"name": place, "count": 1, "language": "en", "format": "json"}
-    )
-    payload = _get_json(f"{GEOCODE_URL}?{query}", timeout)
-    hits = payload.get("results") or []
+    hits = search_places(place, count=1, timeout=timeout)
     if not hits:
         raise LookupError(f"unknown place: {place}")
     hit = hits[0]
-    region = ", ".join(bit for bit in (hit.get("admin1"), hit.get("country")) if bit)
-    return (
-        hit.get("name") or place,
-        region,
-        float(hit["latitude"]),
-        float(hit["longitude"]),
-        hit.get("timezone") or "UTC",
-    )
+    return (hit["name"] or place, hit["region"], hit["latitude"], hit["longitude"], hit["timezone"])
 
 
 def fetch(place: dict[str, Any], days: int = 5, timeout: float = 20.0) -> dict[str, Any]:

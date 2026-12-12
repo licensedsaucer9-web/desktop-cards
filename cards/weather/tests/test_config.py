@@ -29,7 +29,8 @@ class Options(unittest.TestCase):
         self.addCleanup(patcher.stop)
 
     def test_defaults_are_yr_and_trondheim_sentrum(self):
-        self.assertEqual(config.load(), {"service": "met", "place": "trondheim"})
+        loaded = config.load()
+        self.assertEqual((loaded["service"], loaded["place"], loaded["places"]), ("met", "trondheim", {}))
         entry = config.service("met")
         self.assertEqual(entry["label"], "yr.no (MET Norway)")
         place = config.curated_place("trondheim")
@@ -38,7 +39,8 @@ class Options(unittest.TestCase):
 
     def test_a_saved_choice_survives_a_reload(self):
         config.save({"service": "open-meteo", "place": "oslo"})
-        self.assertEqual(config.load(), {"service": "open-meteo", "place": "oslo"})
+        loaded = config.load()
+        self.assertEqual((loaded["service"], loaded["place"]), ("open-meteo", "oslo"))
 
     def test_an_unknown_service_falls_back_to_yr(self):
         config.config_path().parent.mkdir(parents=True, exist_ok=True)
@@ -50,6 +52,38 @@ class Options(unittest.TestCase):
         config.config_path().write_text("}{", encoding="utf-8")
         self.assertEqual(config.load(), config.DEFAULT)
 
+    def test_a_searched_place_is_stored_and_selected(self):
+        key = config.remember_place(
+            {
+                "name": "Ulaanbaatar",
+                "region": "Ulaanbaatar, Mongolia",
+                "latitude": 47.90771,
+                "longitude": 106.88324,
+                "timezone": "Asia/Ulaanbaatar",
+            }
+        )
+        self.assertEqual(key, "ulaanbaatar")
+        self.assertEqual(config.load()["place"], key)
+        self.assertEqual(config.resolve_place(key)["latitude"], 47.90771)
+        self.assertIn(key, [place["key"] for place in config.all_places()])
+        self.assertIn(key, [place["key"] for place in source.options_payload()["places"]])
+
+    def test_a_searched_place_survives_without_the_geocoder(self):
+        config.remember_place(
+            {"name": "Tromsø", "region": "Tromsø, Norway", "latitude": 69.65, "longitude": 18.96,
+             "timezone": "Europe/Oslo"}
+        )
+        with mock.patch("weather.openmeteo.search_places", side_effect=OSError("offline")):
+            found = config.resolve_place("tromsø")   # matched by name, no network needed
+        self.assertEqual(found["name"], "Tromsø")
+        self.assertEqual(found["timezone"], "Europe/Oslo")
+
+    def test_a_stored_record_without_coordinates_is_ignored(self):
+        path = config.config_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"place": "broken", "places": {"broken": {"name": "Broken"}}}), encoding="utf-8")
+        self.assertEqual(config.saved_places(), {})
+
     def test_places_match_by_key_or_name(self):
         for reference in ("oslo", "Oslo", "  OSLO  "):
             self.assertEqual(config.curated_place(reference)["key"], "oslo")
@@ -60,7 +94,7 @@ class Options(unittest.TestCase):
         self.assertEqual(options["place"]["name"], "Trondheim")
         self.assertEqual([entry["key"] for entry in options["services"]], ["met", "open-meteo"])
         self.assertIn("trondheim", [place["key"] for place in options["places"]])
-        self.assertEqual(options["defaults"], {"service": "met", "place": "trondheim"})
+        self.assertEqual((options["defaults"]["service"], options["defaults"]["place"]), ("met", "trondheim"))
 
 
 if __name__ == "__main__":
