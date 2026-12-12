@@ -13,7 +13,7 @@ CardFrame {
     readonly property var current: info ? info.current : null
     readonly property var today: info ? info.today : null
     readonly property var days: info ? info.days : []
-    readonly property string failure: info && info.error ? info.error : src.error
+    readonly property string failure: src.value && src.value.error ? src.value.error : src.error
     readonly property bool stale: !!(info && info.stale)
 
     // The options panel calls this after a new service or place is saved.
