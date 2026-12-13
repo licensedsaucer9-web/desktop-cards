@@ -12,7 +12,21 @@ from repos import github, local, status
 
 OWNER = "licensedsaucer9-web"
 SRC = Path.home() / "src"
-WORKSPACE_GIT_DIR = Path.home() / ".local/share/src-workspace.git"
+
+
+def extra_git_dirs() -> list[Path]:
+    """Git directories kept apart from their worktree (e.g. a workspace
+    repository whose worktree holds other repositories).
+
+    Named explicitly by REPOS_CARD_EXTRA_GIT_DIRS (os.pathsep-separated)
+    when set; otherwise discovered as `*.git` directories directly under
+    ~/.local/share. Non-repositories among them are ignored by the scan.
+    """
+    named = os.environ.get("REPOS_CARD_EXTRA_GIT_DIRS")
+    if named is not None:
+        return [Path(p).expanduser() for p in named.split(os.pathsep) if p]
+    share = Path.home() / ".local" / "share"
+    return sorted(share.glob("*.git")) if share.is_dir() else []
 
 
 def _age(seconds: float) -> str:
@@ -28,7 +42,7 @@ def payload(now: float) -> dict:
     repos, fetched, error = github.get_repos(OWNER, now)
     table = []
     if repos:
-        checkouts = local.scan(OWNER, SRC, extra_git_dirs=[WORKSPACE_GIT_DIR])
+        checkouts = local.scan(OWNER, SRC, extra_git_dirs=extra_git_dirs())
         for repo in repos:
             info = checkouts.get(repo["name"])
             if info:
