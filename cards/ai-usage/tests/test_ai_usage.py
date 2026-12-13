@@ -280,5 +280,17 @@ class RenderTests(unittest.TestCase):
         self.assertIn("AI USAGE", hud)
 
 
+    def test_an_expired_window_shows_no_percentage(self) -> None:
+        item = ProviderUsage(
+            provider="grok", display_name="Grok", as_of="as of Fri 13:06",
+            windows=[QuotaWindow(label="weekly plan", used_pct=28.0, remaining_pct=72.0, expired=True)],
+        )
+        for hud in (False, True):
+            out = render_dashboard([item], hud=hud)
+            self.assertNotIn("72", out)
+            self.assertIn("reset since last reading", out)
+            self.assertIn("as of Fri 13:06", out)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -179,6 +179,52 @@ class FetchAllTests(IsolatedCache):
         self.assertEqual(seen, [True])
 
 
+class AgeTests(unittest.TestCase):
+    """What a reader is told about old readings. `now` is fixed: Sunday 2026-12-13 12:00 UTC."""
+
+    NOW = datetime(2026, 12, 13, 12, 0, tzinfo=timezone.utc)
+
+    def entry(self, fetched_at: str, resets_at: str | None = None) -> ProviderUsage:
+        item = good("grok")
+        item.fetched_at = fetched_at
+        item.windows[0].resets_at = resets_at
+        providers.annotate_age(item, now=self.NOW)
+        return item
+
+    def local(self, iso_time: str, fmt: str) -> str:
+        return datetime.fromisoformat(iso_time).astimezone().strftime(fmt)
+
+    def test_a_recent_reading_needs_no_label(self) -> None:
+        self.assertEqual(self.entry("2026-12-13T11:55:00+00:00").as_of, "")
+
+    def test_an_old_reading_says_when_it_was_taken(self) -> None:
+        taken = "2026-12-11T12:06:00+00:00"
+        self.assertEqual(self.entry(taken).as_of, "as of " + self.local(taken, "%a %H:%M"))
+        older = "2026-11-20T12:06:00+00:00"
+        self.assertEqual(self.entry(older).as_of, "as of " + self.local(older, "%-d %b"))
+        self.assertEqual(self.entry("").as_of, "age unknown")
+
+    def test_a_window_that_reset_after_the_reading_is_expired(self) -> None:
+        item = self.entry("2026-12-11T12:00:00+00:00", resets_at="2026-12-12T05:00:00+00:00")
+        self.assertTrue(item.windows[0].expired)
+
+    def test_a_window_is_not_expired_before_its_reset_or_when_read_after_it(self) -> None:
+        self.assertFalse(self.entry("2026-12-11T12:00:00+00:00", "2026-12-15T05:00:00+00:00").windows[0].expired)
+        self.assertFalse(self.entry("2026-12-13T11:59:00+00:00", "2026-12-13T11:00:00+00:00").windows[0].expired)
+        self.assertFalse(self.entry("2026-12-11T12:00:00+00:00", None).windows[0].expired)
+
+    def test_fetch_all_labels_its_results_but_not_the_cache(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {"XDG_CACHE_HOME": tmp}):
+            old = good("grok", seconds_ago=3 * 86400)
+            old.windows[0].resets_at = iso(86400)
+            with mock.patch.dict(providers.PROVIDERS, {"grok": (lambda offline: old, 10)}, clear=True):
+                [item] = providers.fetch_all()
+            saved = cache.load_cache()["grok"]
+        self.assertTrue(item.as_of.startswith("as of "))
+        self.assertTrue(item.windows[0].expired)
+        self.assertEqual((saved.as_of, saved.windows[0].expired), ("", False))
+
+
 class ClaudeProviderTests(unittest.TestCase):
     def setUp(self) -> None:
         tmp = tempfile.TemporaryDirectory()
