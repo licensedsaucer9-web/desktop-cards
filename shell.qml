@@ -164,6 +164,6 @@ ShellRoot {
         open: root.reposOpen
         info: reposCard.info
         failure: reposCard.failure
-        onClosed: root.reposOpen = false
+        onDismissed: root.reposOpen = false
     }
 }

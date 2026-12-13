@@ -13,11 +13,11 @@ PanelWindow {
     property bool open: false
     property var info: null
     property string failure: ""
-    signal closed()
+    signal dismissed()
 
     // Never assign `open`: shell.qml binds it to root.reposOpen.
     function close() {
-        panel.closed()
+        panel.dismissed()
     }
 
     function tint(state) {

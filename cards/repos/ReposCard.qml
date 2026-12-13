@@ -50,8 +50,7 @@ CardFrame {
             delegate: ColumnLayout {
                 id: tally
                 required property var modelData
-                Layout.fillWidth: true
-                Layout.preferredWidth: 1
+                Layout.preferredWidth: (card.width - 2 * Theme.pad) / 3
                 spacing: 0
 
                 Text {
