@@ -173,6 +173,19 @@ class ProvidersTests(unittest.TestCase):
         self.assertIn("401", res.extra["api_fallback_reason"])
         self.assertTrue(res.fetched_at.startswith("2023-11-14"), res.fetched_at)  # the log's age, not now
 
+    def test_codex_and_freebuff_answers_without_figures_are_errors(self) -> None:
+        response = mock.MagicMock()
+        response.__enter__.return_value.read.return_value = b'{"rate_limit": null}'  # invented shape
+        with TemporaryDirectory() as tmp:
+            (Path(tmp) / "auth.json").write_text(json.dumps({"tokens": {"access_token": "t"}}), encoding="utf-8")
+            with mock.patch.dict("os.environ", {"CODEX_HOME": tmp}), \
+                    mock.patch("urllib.request.urlopen", return_value=response):
+                self.assertIn("No quota windows", codex.fetch().error)
+        response.__enter__.return_value.read.return_value = b"{}"
+        with mock.patch.object(freebuff, "_load_token", return_value="tok"), \
+                mock.patch("urllib.request.urlopen", return_value=response):
+            self.assertIn("No freebucks", freebuff.fetch().error)
+
     def test_agy_parses_json_output(self) -> None:
         sample = {
             "status": "SUCCESS",

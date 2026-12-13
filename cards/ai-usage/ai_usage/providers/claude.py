@@ -121,6 +121,15 @@ def fetch(offline: bool = False) -> ProviderUsage:
         if win is not None:
             windows.append(win)
 
+    if not windows:
+        return ProviderUsage(
+            provider="claude",
+            display_name="Claude",
+            plan=sub,
+            source="oauth-api",
+            error="No quota windows in the Anthropic usage answer",
+        )
+
     extra: dict[str, Any] = {}
     extra_usage = data.get("extra_usage")
     if isinstance(extra_usage, dict) and extra_usage.get("is_enabled"):
