@@ -1,9 +1,9 @@
 # desktop-cards
 
-Small status cards for the Omarchy (Hyprland + Quickshell) desktop, all in **one** Quickshell surface at the bottom
-right, below your windows. Hold SUPER+U to peek: the stack rises above the windows and turns opaque. Double-tap
-SUPER+U to hide the stack, and again to show it: the second tap of that double-tap peeks, so the stack flashes up and stays up while you hold the key (it keeps running and refreshing while hidden; the state is not kept
-across a restart).
+Small status cards for the Omarchy (Hyprland + Quickshell) desktop, in two stacks at the bottom right, below your
+windows. Hold SUPER+U to peek: both stacks rise above the windows and turn opaque. Double-tap SUPER+U to hide them,
+and again to show them: the second tap of that double-tap peeks, so they flash up and stay up while you hold the key
+(they keep running and refreshing while hidden; the state is not kept across a restart).
 
 | Card | Shows | Data |
 | --- | --- | --- |
@@ -12,17 +12,21 @@ across a restart).
 | `cards/launch-watch` | upcoming rocket launches, Oslo time | `python3 -m launch_watch --json` (Launch Library 2, cached) |
 | `cards/weather` | current conditions and a five-day strip, with options | `python3 -m weather --json` (yr.no / MET Norway by default, Open-Meteo alternative, no API key; cached per each service's terms, backing off after a failure; `SUPER + ALT + W` for options, where Automatic — opt-in — follows this connection's IP via ipwho.is) |
 | `cards/ai-usage` | remaining plan quota per AI provider (Claude, Codex, Grok, AGY, Freebuff) | `python3 -m ai_usage --json` |
+| `cards/repos` (second stack) | how many GitHub repositories are synced, working and stale; `SUPER + ALT + R` for the full table | `python3 -m repos --json` (`gh api graphql`, cached 15 minutes, plus a read-only look at `~/src`) |
 
-## One stack, no hardcoded spacing
+## Two stacks, no hardcoded spacing
 
-`shell.qml` puts every card in a single `ColumnLayout` inside one layer-shell window. Each card is a `CardFrame`
-whose height comes from its content, so the cards stack by what they contain: a card that grows pushes the others
-up, a card that is hidden (`visible: false`) closes the gap, nothing can overlap and no offsets are tuned by hand.
-The shared measurements (width, margins, gap, padding, fonts) and the palette (read from the Omarchy theme) live in
-`common/Theme.qml`, so a card cannot drift from the others.
+`shell.qml` has one layer-shell window per stack, each a single `ColumnLayout`. Each card is a `CardFrame` whose
+height comes from its content, so the cards stack by what they contain: a card that grows pushes the others up, a
+card that is hidden (`visible: false`) closes the gap, nothing can overlap and no offsets are tuned by hand. The
+second stack has the same width and gap, sits one gap to the left of the first and is bottom-aligned with it; both
+follow the same peek and hide state. It exists because the first stack fills the screen's height. (The repos card is
+never hidden, as a stack with no visible card would have no height.) The shared measurements (width, margins, gap,
+padding, fonts) and the palette (read from the Omarchy theme) live in `common/Theme.qml`, so a card cannot drift
+from the others.
 
 ```
-shell.qml            the stack: theme, tuitype, launch-watch, weather, ai-usage; IPC target "cards" (peek / unpeek / toggle / options)
+shell.qml            stack 1: theme, tuitype, launch-watch, weather, ai-usage; stack 2: repos; IPC target "cards"
 common/              Theme.qml (palette + measurements), CardFrame.qml (frame, header, "source" bottom
                      left, "updated" line bottom right), JsonSource.qml (runs a command that prints JSON,
                      on a timer), qml_contract.py
@@ -37,7 +41,7 @@ test.sh              every card's tests the same way, then qmllint
 2. A producer that prints JSON (`--json`), with unit tests in `cards/<name>/tests/`.
 3. A `tests/test_contract.py` that runs `qml_contract.qml_reads(...)` against the producer's real output (copy one
    of the existing ones): the QML may only read fields the JSON has.
-4. Add the card to `shell.qml` (`import "cards/<name>"` and one line in the `ColumnLayout`).
+4. Add the card to `shell.qml` (`import "cards/<name>"` and one line in a stack's `ColumnLayout`).
 
 ## Running
 
@@ -46,11 +50,17 @@ quickshell -d -n -p ~/src/desktop-cards/shell.qml           # start (autostart.l
 qs -p ~/src/desktop-cards ipc call cards peek               # unpeek / toggle / hide / show likewise (SUPER+U is bound to peek/unpeek;
                                                             # a double-tap is two peeks within 350 ms)
 qs -p ~/src/desktop-cards ipc call cards options            # weather options panel (SUPER+ALT+W); closeOptions closes it
+qs -p ~/src/desktop-cards ipc call cards repos              # repo table (SUPER+ALT+R); closeRepos closes it
 qs -p ~/src/desktop-cards kill                              # stop (never pkill -f)
 ```
 
 Hyprland wiring (`~/.config/hypr`): `autostart.lua` runs the `quickshell` line above; `bindings.lua` binds SUPER+U
-(`o.bind_hold`) to the `peek` and `unpeek` calls, and SUPER+ALT+W (`o.bind`) to the weather card's `options` call.
+(`o.bind_hold`) to the `peek` and `unpeek` calls, and SUPER+ALT+W (`o.bind`) to the weather card's `options` call. The repo table needs this line in `bindings.lua`:
+
+```lua
+o.bind("SUPER + ALT + R", "Repo status", "qs -p /home/joakim/src/desktop-cards ipc call cards repos")
+```
+
 The CLIs `~/.local/bin/ai-usage` and `launch-watch` put `cards/<name>` on `PYTHONPATH`.
 
 ### Not in this repository
@@ -65,8 +75,8 @@ recreated by `~/.local/share/omarchy-dark-themes/ensure.sh`, which installs only
   the start of every run, which is what makes SUPER+ALT+T reset the countdown to a full two hours; without that
   line a manual cycle would leave the old deadline in place.
 - `~/.config/hypr/bindings.lua` is not versioned either, so the desktop shortcuts it carries live only on this
-  machine: `SUPER + U` (peek the stack), `SUPER + SHIFT + U` (tuitype), `SUPER + ALT + W` (weather options) and
-  `SUPER + ALT + T` below. The file is otherwise a set of one-line `o.bind(...)` calls to copy back after a rebuild.
+  machine: `SUPER + U` (peek the stack), `SUPER + SHIFT + U` (tuitype), `SUPER + ALT + W` (weather options),
+  `SUPER + ALT + R` (repo table) and `SUPER + ALT + T` below. The file is otherwise a set of one-line `o.bind(...)` calls to copy back after a rebuild.
 - `~/.config/hypr/bindings.lua` binds `SUPER + ALT + T` to
   `systemctl --user start --no-block omarchy-theme-rotate.service`. Because the shortcut starts the service, the
   script sees `INVOCATION_ID` set and cannot distinguish a keypress from a scheduled run — hence the unconditional
@@ -74,6 +84,32 @@ recreated by `~/.local/share/omarchy-dark-themes/ensure.sh`, which installs only
 
 The card itself degrades quietly when the timer is missing: `next_cycle` comes back empty and the `↻ next in …`
 line is hidden.
+
+## Repos card
+
+The card shows three counts. `SUPER + ALT + R` (or the IPC call above) opens a table of every repository the account
+owns: name, visibility, last event (the later of GitHub's last push and the newest local commit), status and notes,
+latest event first. It scrolls with the wheel or the arrow and page keys; Escape or the same binding closes it.
+
+Status, first match wins (a working row still lists what would have made it stale):
+
+| Status | When |
+| --- | --- |
+| working (blue) | a `claude`, `codex` or `grok` process has its working directory, or an argument that is a path, inside one of the repository's checkouts or worktrees (an idle session counts; a prompt that only mentions the repository does not); or there are uncommitted changes touched in the last 2 hours |
+| stale (orange) | older uncommitted changes; local default branch ahead of, behind or diverged from GitHub's; any branch besides the default one, local or on GitHub, archived repositories included; open pull requests or issues (closed ones do not count) |
+| synced (green) | none of the above, with or without a local checkout |
+
+Local checkouts are the repositories directly under `~/src` and `~/src/scratch` plus the workspace repository
+(`~/.local/share/src-workspace.git`), matched to GitHub by their `origin` URL, so folder names do not matter. Linked
+worktrees belong to their repository. Deployment clones elsewhere (such as under `~/.local`) are not looked at. An
+agent sitting in `~/src` itself counts for the workspace repository.
+
+**Freshness.** The card runs the producer every minute. The local half is read each time and is read-only: no fetch,
+and `git --no-optional-locks`, so it never gets in the way of a commit. So "behind" is judged against what GitHub
+last answered. The GitHub half is one `gh api graphql` query (needs a logged-in `gh`), kept for 15 minutes in
+`~/.cache/repos-card/cache.json`. After a failure nothing is retried for 15 minutes; the last good answer is shown
+meanwhile with its age ("GitHub figures 2 h old"), or the error if there is none yet. Opening the table re-runs the
+producer but does not get round the 15 minutes.
 
 ## Tests
 
