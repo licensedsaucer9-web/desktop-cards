@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import fcntl
 import io
 import json
 import os
 import unittest
 import urllib.error
+import urllib.parse
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -20,7 +22,7 @@ from ai_usage.models import (
     format_reset,
     format_window_duration,
 )
-from ai_usage.providers import agy, codex, fetch_all, freebuff, grok
+from ai_usage.providers import agy, codex, fetch_all, freebuff, grok, grok_auth
 from ai_usage.render import render_dashboard
 
 
@@ -100,7 +102,9 @@ GROK_LIVE_ANSWER = {
 FAKE_TOKEN = "fake-grok-token"
 
 
-class GrokLiveTests(unittest.TestCase):
+class GrokLoginCase(unittest.TestCase):
+    """A login, a log reading and a mocked billing endpoint."""
+
     def setUp(self) -> None:
         tmp = TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -109,7 +113,8 @@ class GrokLiveTests(unittest.TestCase):
         (self.root / "logs" / "unified.jsonl").write_text(GROK_BILLING_LINE + "\n", encoding="utf-8")
         self.login(FAKE_TOKEN)
         env = mock.patch.dict("os.environ", {"FULCRUM_GROK_METER_DIR": str(self.root), "GROK_HOME": str(self.root),
-                                             "XDG_CACHE_HOME": str(self.root / "cache")})
+                                             "XDG_CACHE_HOME": str(self.root / "cache"),
+                                             "XDG_CONFIG_HOME": str(self.root / "config")})
         env.start()
         self.addCleanup(env.stop)
         network = mock.patch("urllib.request.urlopen")
@@ -131,6 +136,8 @@ class GrokLiveTests(unittest.TestCase):
         self.assertIn(reason, result.extra["api_fallback_reason"])
         self.assertNotIn(FAKE_TOKEN, json.dumps(result.to_dict()))
 
+
+class GrokLiveTests(GrokLoginCase):
     def test_the_live_figure_is_used(self) -> None:
         result = grok.fetch()
         request = self.urlopen.call_args[0][0]
@@ -203,6 +210,181 @@ class GrokLiveTests(unittest.TestCase):
         fetch_all(["grok"])
         fetch_all(["grok"])
         self.assertEqual(self.urlopen.call_count, 1)
+
+
+class GrokRenewTests(GrokLoginCase):
+    """Key renewal. Invented tokens; the billing and token requests are both mocked."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        os.environ.pop("AI_USAGE_GROK_RENEW", None)  # restored by the environment patch
+        post = mock.patch.object(grok_auth, "_open")
+        self.post = post.start()
+        self.addCleanup(post.stop)
+        self.issue({"access_token": "new-key", "refresh_token": "new-refresh", "expires_in": 21600})
+        self.urlopen.side_effect = self.billing
+        self.accepted = {"new-key", "sibling-key"}
+        self.renewable(expires_in=-60)
+
+    def renewable(self, expires_in: float = 3600, **fields: object) -> None:
+        self.entry = {"key": "old-key", "refresh_token": "old-refresh", "email": "someone@example.invalid",
+                      "team_zero_data_retention": False, "oidc_issuer": "https://auth.x.ai",
+                      "oidc_client_id": "client", "principal_type": "User", "principal_id": "p",
+                      "expires_at": (datetime.now(timezone.utc) + timedelta(seconds=expires_in)).strftime(
+                          "%Y-%m-%dT%H:%M:%S.%f123Z"), **fields}  # nine decimals, as the CLI writes
+        (self.root / "auth.json").write_text(json.dumps({"https://auth.x.ai::client": self.entry}))
+        os.chmod(self.root / "auth.json", 0o600)
+
+    def stored(self) -> dict:
+        [entry] = json.loads((self.root / "auth.json").read_text()).values()
+        return entry
+
+    def issue(self, answer: object) -> None:
+        self.post.return_value.__enter__.return_value.read.return_value = json.dumps(answer).encode()
+
+    def billing(self, request, timeout):
+        if request.get_header("Authorization").removeprefix("Bearer ") not in self.accepted:
+            raise urllib.error.HTTPError(request.full_url, 401, "no", {}, io.BytesIO())
+        response = mock.MagicMock()
+        response.__enter__.return_value.read.return_value = json.dumps(GROK_LIVE_ANSWER).encode()
+        return response
+
+    def refuse(self, status: int = 400, code: str = "invalid_grant") -> None:
+        body = io.BytesIO(json.dumps({"error": code, "error_description": "old-refresh"}).encode())
+        self.post.side_effect = urllib.error.HTTPError(grok_auth.TOKEN_URL, status, "no", {}, body)
+
+    def assert_left_alone(self, result: ProviderUsage, reason: str) -> None:
+        self.assertEqual((result.source, result.stale, result.windows[0].used_pct), ("grok-log", True, 28.0))
+        self.assertIn(reason, result.extra["api_fallback_reason"])
+        self.assertEqual(self.stored(), self.entry)
+        for secret in ("old-key", "old-refresh", "new-key", "new-refresh"):
+            self.assertNotIn(secret, json.dumps(result.to_dict()))
+
+    def test_an_expired_key_is_renewed_before_asking(self) -> None:
+        result = grok.fetch()
+        self.assertEqual((result.source, result.stale), ("grok-api", False))
+        self.assertEqual((self.post.call_count, self.urlopen.call_count), (1, 1))
+        request = self.post.call_args[0][0]
+        self.assertEqual(request.full_url, "https://auth.x.ai/oauth2/token")
+        self.assertEqual(dict(urllib.parse.parse_qsl(request.data.decode())),
+                         {"grant_type": "refresh_token", "refresh_token": "old-refresh", "client_id": "client",
+                          "principal_type": "User", "principal_id": "p"})
+
+    def test_a_401_renews_and_asks_once_more(self) -> None:
+        self.renewable(expires_in=3600)
+        self.assertEqual(grok.fetch().source, "grok-api")
+        self.assertEqual((self.post.call_count, self.urlopen.call_count), (1, 2))
+
+    def test_a_working_key_is_not_renewed(self) -> None:
+        self.renewable(expires_in=3600)
+        self.accepted.add("old-key")
+        self.assertEqual(grok.fetch().source, "grok-api")
+        self.post.assert_not_called()
+
+    def test_a_rotated_login_is_saved_with_everything_else_kept(self) -> None:
+        before = (self.root / "auth.json").read_bytes()
+        grok.fetch()
+        now = self.stored()
+        self.assertEqual((now["key"], now["refresh_token"]), ("new-key", "new-refresh"))
+        left = datetime.fromisoformat(now["expires_at"]) - datetime.now(timezone.utc)
+        self.assertAlmostEqual(left.total_seconds(), 21600, delta=60)
+        changed = {"key", "refresh_token", "expires_at"}
+        self.assertEqual({k: v for k, v in now.items() if k not in changed},
+                         {k: v for k, v in self.entry.items() if k not in changed})
+        self.assertEqual((self.root / "auth.json").stat().st_mode & 0o777, 0o600)
+        backup = self.root / grok_auth.BACKUP_NAME
+        self.assertEqual((backup.read_bytes(), backup.stat().st_mode & 0o777), (before, 0o600))
+        self.assertEqual(list(self.root.glob("*.tmp")), [])
+
+    def test_without_rotation_the_refresh_token_is_kept(self) -> None:
+        self.issue({"access_token": "new-key", "expires_in": 100})
+        grok.fetch()
+        self.assertEqual((self.stored()["key"], self.stored()["refresh_token"]), ("new-key", "old-refresh"))
+
+    def test_a_refused_renewal_falls_back_and_is_not_repeated(self) -> None:
+        self.refuse()
+        self.assert_left_alone(grok.fetch(), "invalid_grant")
+        self.assert_left_alone(grok.fetch(), "cannot be renewed")
+        self.assertEqual(self.post.call_count, 1)
+        self.renewable(expires_in=-60, refresh_token="from-a-new-sign-in")
+        self.post.side_effect = None
+        self.assertEqual(grok.fetch().source, "grok-api")
+
+    def test_other_failures_fall_back_and_wait(self) -> None:
+        self.post.side_effect = urllib.error.URLError("old-refresh")
+        self.assert_left_alone(grok.fetch(), "URLError")
+        self.assert_left_alone(grok.fetch(), "failed recently")
+        self.assertEqual(self.post.call_count, 1)
+        with mock.patch.object(grok_auth, "RETRY_SECONDS", 0):
+            self.post.side_effect = None
+            self.assertEqual(grok.fetch().source, "grok-api")
+
+    def test_an_unusable_answer_is_kept_for_rescue_and_the_login_left_alone(self) -> None:
+        self.issue({"refresh_token": "new-refresh"})
+        self.assert_left_alone(grok.fetch(), "could not be saved")
+        rescue = self.root / grok_auth.RESCUE_NAME
+        self.assertEqual(rescue.stat().st_mode & 0o777, 0o600)
+        self.assertIn("new-refresh", rescue.read_text())
+
+    def test_a_failed_write_keeps_the_answer(self) -> None:
+        write = grok_auth._write_private
+
+        def full_disk(path: Path, payload: bytes) -> None:
+            if path.name == "auth.json":
+                raise OSError("disk full")
+            write(path, payload)
+
+        with mock.patch.object(grok_auth, "_write_private", full_disk):
+            self.assert_left_alone(grok.fetch(), "could not be saved (OSError)")
+        self.assertIn("new-refresh", (self.root / grok_auth.RESCUE_NAME).read_text())
+        self.assert_left_alone(grok.fetch(), "cannot be renewed")  # the spent token is not sent again
+
+    def test_a_login_removed_during_the_request_is_not_brought_back(self) -> None:
+        response = self.post.return_value
+
+        def signed_out(request):
+            (self.root / "auth.json").unlink()
+            return response
+
+        self.post.side_effect = signed_out
+        self.assertIn("login changed", grok.fetch().extra["api_fallback_reason"])
+        self.assertFalse((self.root / "auth.json").exists())
+        self.assertFalse((self.root / grok_auth.RESCUE_NAME).exists())
+
+    def test_a_key_renewed_meanwhile_is_used_instead(self) -> None:
+        self.renewable(expires_in=3600, key="sibling-key")
+        self.assertEqual(grok_auth.renew(self.root, rejected="old-key"), "sibling-key")
+        self.assertEqual(grok_auth.renew(self.root), "sibling-key")
+        self.post.assert_not_called()
+
+    def test_a_lock_held_elsewhere_means_no_renewal(self) -> None:
+        with open(self.root / "auth.json.lock", "w") as held, mock.patch.object(grok_auth, "LOCK_WAIT_SECONDS", 0.2):
+            fcntl.flock(held, fcntl.LOCK_EX)
+            self.assert_left_alone(grok.fetch(), "locked by another process")
+        self.post.assert_not_called()
+
+    def test_a_new_key_that_is_still_refused_is_not_renewed_again(self) -> None:
+        self.accepted = set()
+        grok.fetch()
+        result = grok.fetch()
+        self.assertIn("still refused", result.extra["api_fallback_reason"])
+        self.assertEqual(self.post.call_count, 1)
+
+    def test_it_can_be_turned_off(self) -> None:
+        for turn_off in ("env", "file"):
+            with self.subTest(turn_off), mock.patch.dict("os.environ"):
+                if turn_off == "env":
+                    os.environ["AI_USAGE_GROK_RENEW"] = "0"
+                else:
+                    (self.root / "config" / "ai-usage").mkdir(parents=True)
+                    (self.root / "config" / "ai-usage" / "grok-no-renew").touch()
+                self.assert_left_alone(grok.fetch(), "HTTP 401")
+        self.post.assert_not_called()
+
+    def test_offline_never_renews(self) -> None:
+        grok.fetch(offline=True)
+        self.post.assert_not_called()
+        self.assertEqual(self.stored(), self.entry)
 
 
 class ProvidersTests(unittest.TestCase):
