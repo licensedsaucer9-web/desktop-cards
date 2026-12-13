@@ -99,8 +99,11 @@ Status, first match wins (a working row still lists what would have made it stal
 | stale (orange) | older uncommitted changes; local default branch ahead of, behind or diverged from GitHub's; any branch besides the default one, local or on GitHub, archived repositories included; open pull requests or issues (closed ones do not count) |
 | synced (green) | none of the above, with or without a local checkout |
 
-Local checkouts are the repositories directly under `~/src` and `~/src/scratch` plus the workspace repository
-(`~/.local/share/src-workspace.git`), matched to GitHub by their `origin` URL, so folder names do not matter. Linked
+Local checkouts are the repositories directly under `~/src` and `~/src/scratch`, plus any repository whose git
+directory sits separately under `~/.local/share` (a `*.git` directory there with `core.worktree` set — the shape
+used when the worktree itself holds other repositories). Set `REPOS_CARD_EXTRA_GIT_DIRS` (colon-separated paths)
+to name those git directories explicitly instead of discovering them. Checkouts are matched to GitHub by their
+`origin` URL, so folder names do not matter. Linked
 worktrees belong to their repository. Deployment clones elsewhere (such as under `~/.local`) are not looked at. An
 agent sitting in `~/src` itself counts for the workspace repository.
 
