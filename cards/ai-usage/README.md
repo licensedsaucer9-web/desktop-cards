@@ -29,14 +29,35 @@ Lightweight CLI/TUI monitor for remaining plan quotas and reset times across AI 
 
 - The percentage is xAI's own figure for the weekly pool (the X subscription pool Grok Build draws on).
 - The endpoint is the CLI's own and undocumented; it may change with any CLI update.
-- The stored key expires (`expires_at` in `auth.json`, six hours after it was issued as seen on 2026-12-13). Only the CLI renews it: ai-usage never refreshes or writes
-  it, so after expiry (HTTP 401) the card shows the fallback until Grok is used again.
+- The stored key lasts six hours. ai-usage renews it itself: see [Grok key renewal](#grok-key-renewal).
 - The fallback is marked `stale` and keeps the age of its reading. It is the last live answer or the CLI's last
   billing fetch, whichever is newer, and can be days old. The reason is in the JSON (`api_fallback_reason` or
   `last_error`). The log and the meter file are internal formats too.
 - The plan name comes from the log or the meter file; the live answer has none.
 - The prepaid balance is read as cents (`49` is shown as `$0.49`).
 - The on-demand figures are not shown: their unit is unverified. They are in the JSON `extra` as `*_raw`.
+
+## Grok key renewal
+
+When the key in `~/.grok/auth.json` has expired, or the billing endpoint answers 401, ai-usage renews it with the
+OAuth `refresh_token` grant against `https://auth.x.ai/oauth2/token` (the CLI's public client, no secret) and asks
+once more. Only `key`, `refresh_token` and `expires_at` change; everything else in the file is kept, mode 600.
+`--offline` never renews. Any failure leaves the card on its fallback, with the reason in the JSON.
+
+**Risk.** This uses the CLI's own, undocumented login. The refresh token rotates: each renewal ends the old one. If
+the new one is lost (the process is killed during the request, the disk fails) or the CLI changes how it locks or
+stores the login, the CLI is signed out and needs `grok login`.
+
+- It takes the CLI's locks (`auth.json.lock`, and `auth.json.commit.lock` around the write), so the two do not renew
+  at once, and it uses a key someone else renewed meanwhile.
+- A refused renewal is not repeated until the refresh token changes; other failures wait 5 minutes (state in
+  `~/.cache/ai-usage/grok-renew.json`, which holds a hash of the token, not the token).
+- **Backup:** `~/.grok/auth.json.bak-ai-usage` is the file as it was before the last renewal. Its refresh token has
+  normally been used up, so restoring it helps only if the renewal did not reach the server.
+- **Rescue:** if the answer could not be written to `auth.json`, it is in `~/.grok/auth.json.rescue-ai-usage`
+  (`access_token` is the `key`, plus `refresh_token`). Copy those into `auth.json`, or just run `grok login`.
+- **Turn it off:** `touch ~/.config/ai-usage/grok-no-renew` (works for the card), or set `AI_USAGE_GROK_RENEW=0`.
+  The key is then only read, and the card shows the fallback after it expires until Grok is used again.
 
 ## Usage
 

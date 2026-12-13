@@ -1,7 +1,7 @@
 """Grok CLI usage provider.
 
-Asks the billing endpoint the Grok CLI itself uses for ``/usage``, with the CLI's stored key (read only; never
-refreshed). If that fails, falls back to what the CLI last fetched: ~/.grok/logs/unified.jsonl and the
+Asks the billing endpoint the Grok CLI itself uses for ``/usage``, with the CLI's stored key, renewing it if it has
+expired or is refused (see ``grok_auth``; can be turned off). If that fails, falls back to what the CLI last fetched: ~/.grok/logs/unified.jsonl and the
 fulcrum-grok-meter cache.
 """
 
@@ -21,6 +21,7 @@ from ai_usage.models import (
     clamp_pct,
     parse_iso_or_epoch,
 )
+from ai_usage.providers import grok_auth
 
 BILLING_URL = "https://cli-chat-proxy.grok.com/v1/billing?format=credits"
 USER_AGENT = "desktop-cards-ai-usage"
@@ -193,6 +194,33 @@ def _fetch_live(token: str, tier: str | None) -> ProviderUsage:
     return _usage(plan, "grok-api", datetime.now(timezone.utc).isoformat())
 
 
+def _fetch_renewing(token: str, tier: str | None) -> ProviderUsage:
+    """The live figure, renewing the key at most once: before asking if it has expired, else if it is refused."""
+    renewable = grok_auth.enabled()
+    trouble = None
+    if renewable and grok_auth.expired(_grok_dir()):
+        renewable = False
+        try:
+            token = grok_auth.renew(_grok_dir())
+        except grok_auth.RenewError as exc:
+            trouble = exc  # still ask: the clock here may be the thing that is wrong
+    try:
+        try:
+            return _fetch_live(token, tier)
+        except urllib.error.HTTPError as exc:
+            if exc.code != 401 or not renewable:
+                raise
+            try:
+                token = grok_auth.renew(_grok_dir(), rejected=token)
+            except grok_auth.RenewError as failure:
+                trouble = failure
+                raise exc from None
+            return _fetch_live(token, tier)
+    except Exception as exc:
+        exc.renewal = trouble  # type: ignore[attr-defined]
+        raise
+
+
 def fetch(offline: bool = False) -> ProviderUsage:
     local = _local_reading()
     token = None if offline else _load_token()
@@ -202,11 +230,15 @@ def fetch(offline: bool = False) -> ProviderUsage:
         reason = "No Grok login in auth.json"
     else:
         try:
-            return _fetch_live(token, local.plan)  # the answer has no tier; the CLI's log does
+            return _fetch_renewing(token, local.plan)  # the answer has no tier; the CLI's log does
         except urllib.error.HTTPError as exc:
             reason = f"HTTP {exc.code} from Grok billing API"
+            failure = exc
         except Exception as exc:  # noqa: BLE001 - only the type: some messages quote the request headers
             reason = f"Grok billing request failed ({type(exc).__name__})"
+            failure = exc
+        if renewal := getattr(failure, "renewal", None):
+            reason += f"; key not renewed: {renewal}"
     if local.error:
         local.error = f"{reason}; {local.error}"
     else:
