@@ -47,6 +47,9 @@ def _format_age(secs: float | None) -> str:
 
 def _format_extra(item: ProviderUsage) -> str:
     parts: list[str] = []
+    prepaid = item.extra.get("prepaid_usd")
+    if prepaid is not None:
+        parts.append(f"${float(prepaid):.2f} prepaid")
     freebucks = item.extra.get("freebucks")
     if freebucks is not None:
         wallet = item.extra.get("freebucks_wallet")

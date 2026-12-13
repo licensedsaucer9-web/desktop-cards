@@ -137,16 +137,14 @@ def fetch(offline: bool = False) -> ProviderUsage:
         )
     ]
 
-    # Money fields are passed on as logged, for --json readers only: their unit is unverified (cents or dollars).
-    extra: dict[str, Any] = {
-        key: chosen[field]
-        for field, key in (
-            ("prepaidBalanceUsd", "prepaid_balance_raw"),
-            ("onDemandUsedUsd", "ondemand_used_raw"),
-            ("onDemandCapUsd", "ondemand_cap_raw"),
-        )
-        if chosen.get(field) is not None
-    }
+    extra: dict[str, Any] = {}
+    if chosen.get("prepaidBalanceUsd") is not None:
+        # Cents, despite the *Usd key: {"val": 49} is $0.49.
+        extra["prepaid_usd"] = round(float(chosen["prepaidBalanceUsd"]) / 100.0, 2)
+    # The on-demand unit is unverified, so these are passed on as logged, for --json readers only.
+    for field, key in (("onDemandUsedUsd", "ondemand_used_raw"), ("onDemandCapUsd", "ondemand_cap_raw")):
+        if chosen.get(field) is not None:
+            extra[key] = chosen[field]
 
     return ProviderUsage(
         provider="grok",

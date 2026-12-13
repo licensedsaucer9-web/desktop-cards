@@ -119,9 +119,9 @@ class ProvidersTests(unittest.TestCase):
             self.assertEqual(res.windows[0].label, "weekly plan")
             self.assertEqual(res.windows[0].resets_at, "2026-12-15T05:10:21.794+00:00")
             self.assertEqual(res.fetched_at, "2026-12-11T12:06:08.642Z")
-            # the unit is unverified, so the number is passed on as logged and not shown as money
-            self.assertEqual(res.extra, {"prepaid_balance_raw": 49})
-            self.assertNotIn("prepaid", render_dashboard([res]))
+            # the log's 49 is cents
+            self.assertEqual(res.extra, {"prepaid_usd": 0.49})
+            self.assertIn("$0.49 prepaid", render_dashboard([res]))
 
     def test_codex_local_session_fallback(self) -> None:
         with TemporaryDirectory() as tmp:

@@ -35,8 +35,8 @@ Lightweight CLI/TUI monitor for remaining plan quotas and reset times across AI 
   answers "can't show your plan's usage here yet" (it needs Grok's newer daemon route, and the docs we found give no
   switch for it). If that command starts working, it should replace the log reader.
 - The log and the meter file are internal formats that may change with any CLI update.
-- The prepaid and on-demand balances are not shown: the log's unit is unverified (`49` could be $0.49 or $49). The
-  numbers are in the JSON `extra` as `*_raw`.
+- The prepaid balance is read as cents (`49` is shown as `$0.49`).
+- The on-demand figures are not shown: their unit is unverified. They are in the JSON `extra` as `*_raw`.
 
 ## Usage
 
