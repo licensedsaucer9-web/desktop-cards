@@ -29,7 +29,7 @@ Lightweight CLI/TUI monitor for remaining plan quotas and reset times across AI 
 
 - The percentage is xAI's own figure for the weekly pool (the X subscription pool Grok Build draws on).
 - The endpoint is the CLI's own and undocumented; it may change with any CLI update.
-- The stored key expires (`expires_at` in `auth.json`). Only the CLI renews it: ai-usage never refreshes or writes
+- The stored key expires (`expires_at` in `auth.json`, six hours after it was issued as seen on 2026-12-13). Only the CLI renews it: ai-usage never refreshes or writes
   it, so after expiry (HTTP 401) the card shows the fallback until Grok is used again.
 - The fallback is marked `stale` and keeps the age of its reading. It is the last live answer or the CLI's last
   billing fetch, whichever is newer, and can be days old. The reason is in the JSON (`api_fallback_reason` or
