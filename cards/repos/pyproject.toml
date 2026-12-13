@@ -1,0 +1,6 @@
+[project]
+name = "repos-card"
+version = "0.1.0"
+description = "Status of every GitHub repo (synced / working / stale) for the desktop repos card"
+requires-python = ">=3.11"
+dependencies = []
