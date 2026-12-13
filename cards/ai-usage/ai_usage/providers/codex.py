@@ -72,6 +72,9 @@ def _fetch_api(token: str, account_id: str | None) -> ProviderUsage:
         if w is not None:
             windows.append(w)
 
+    if not windows:
+        raise ValueError("No quota windows in the answer")
+
     extra: dict[str, Any] = {}
     credits = data.get("credits") or {}
     if credits.get("has_credits") or credits.get("balance") is not None:
@@ -160,7 +163,7 @@ def fetch(offline: bool = False) -> ProviderUsage:
         except urllib.error.HTTPError as exc:
             api_err = f"HTTP {exc.code} from Codex usage API"
             api_failed = True
-        except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError) as exc:
+        except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
             api_err = f"Codex API failed: {exc}"
             api_failed = True
 

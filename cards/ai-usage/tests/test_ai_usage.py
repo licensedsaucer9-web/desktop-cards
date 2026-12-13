@@ -47,6 +47,39 @@ class ModelsTests(unittest.TestCase):
         self.assertEqual(clamp_pct(49.44), 49.4)
 
 
+# A real line from ~/.grok/logs/unified.jsonl (grok 1.0.106), verbatim.
+GROK_BILLING_LINE = (
+    '{"ts":"2026-12-11T12:06:08.642Z","src":"shell","pid":106110,"ver":"1.0.106","lvl":"info",'
+    '"msg":"billing: fetched credits config","ctx":{"config":{"creditUsagePercent":28.0,'
+    '"currentPeriod":{"type":"USAGE_PERIOD_TYPE_WEEKLY","start":"2026-12-08T05:10:21.794+00:00",'
+    '"end":"2026-12-15T05:10:21.794+00:00"},"prepaidBalance":{"val":49},"isUnifiedBillingUser":true,'
+    '"billingPeriodStart":"2026-12-08T05:10:21.794+00:00","billingPeriodEnd":"2026-12-15T05:10:21.794+00:00",'
+    '"historyLen":0},"onDemandEnabled":null,"subscriptionTier":"SuperGrok"}}'
+)
+
+
+class GrokTests(unittest.TestCase):
+    def setUp(self) -> None:
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        (self.root / "logs").mkdir()
+        env = mock.patch.dict("os.environ", {"FULCRUM_GROK_METER_DIR": str(self.root), "GROK_HOME": str(self.root)})
+        env.start()
+        self.addCleanup(env.stop)
+
+    def test_a_billing_line_far_from_the_end_of_the_log_is_still_found(self) -> None:
+        filler = ('{"msg":"inference_done","pad":"' + "x" * 1000 + '"}\n') * 1500
+        (self.root / "logs" / "unified.jsonl").write_text(GROK_BILLING_LINE + "\n" + filler, encoding="utf-8")
+        self.assertEqual(grok.fetch().windows[0].used_pct, 28.0)
+
+    def test_a_reading_without_a_timestamp_is_not_dated_now(self) -> None:
+        # Invented: a meter file whose plan lacks fetchedAt. updatedAt is when the hook ran, not the billing read.
+        (self.root / "latest.json").write_text(
+            json.dumps({"plan": {"usedPct": 10, "leftPct": 90}, "updatedAt": "2026-12-13T08:08:08Z"}), encoding="utf-8")
+        self.assertEqual(grok.fetch().fetched_at, "")
+
+
 class ProvidersTests(unittest.TestCase):
     def test_grok_reads_meter_and_prefers_newer_log(self) -> None:
         with TemporaryDirectory() as tmp:
@@ -61,35 +94,17 @@ class ProvidersTests(unittest.TestCase):
                     {
                         "plan": {
                             "tier": "SuperGrok",
-                            "usedPct": 67,
-                            "leftPct": 33,
+                            "usedPct": 23,
+                            "leftPct": 77,
                             "periodType": "weekly",
-                            "periodEnd": "2026-12-08T05:10:21Z",
-                            "fetchedAt": "2026-12-06T09:00:00Z",
+                            "periodEnd": "2026-12-15T05:10:21Z",
+                            "fetchedAt": "2026-12-11T10:00:00Z",
                         }
                     }
                 ),
                 encoding="utf-8",
             )
-            (grok_dir / "logs" / "unified.jsonl").write_text(
-                json.dumps(
-                    {
-                        "ts": "2026-12-06T10:00:00Z",
-                        "msg": "billing: fetched credits config",
-                        "ctx": {
-                            "subscriptionTier": "SuperGrok",
-                            "creditUsagePercent": 70,
-                            "currentPeriod": {
-                                "periodType": "weekly",
-                                "end": "2026-12-08T05:10:21Z",
-                            },
-                            "prepaidBalanceUsd": 49,
-                        },
-                    }
-                )
-                + "\n",
-                encoding="utf-8",
-            )
+            (grok_dir / "logs" / "unified.jsonl").write_text(GROK_BILLING_LINE + "\n", encoding="utf-8")
 
             with mock.patch.dict(
                 "os.environ",
@@ -100,8 +115,13 @@ class ProvidersTests(unittest.TestCase):
             self.assertEqual(res.provider, "grok")
             self.assertEqual(res.plan, "SuperGrok")
             self.assertEqual(res.source, "grok-log")
-            self.assertEqual(res.windows[0].remaining_pct, 30.0)
-            self.assertEqual(res.extra.get("prepaid_usd"), 0.49)
+            self.assertEqual(res.windows[0].remaining_pct, 72.0)
+            self.assertEqual(res.windows[0].label, "weekly plan")
+            self.assertEqual(res.windows[0].resets_at, "2026-12-15T05:10:21.794+00:00")
+            self.assertEqual(res.fetched_at, "2026-12-11T12:06:08.642Z")
+            # the log's 49 is cents
+            self.assertEqual(res.extra, {"prepaid_usd": 0.49})
+            self.assertIn("$0.49 prepaid", render_dashboard([res]))
 
     def test_codex_local_session_fallback(self) -> None:
         with TemporaryDirectory() as tmp:
@@ -154,6 +174,19 @@ class ProvidersTests(unittest.TestCase):
         self.assertIsNone(res.error)
         self.assertIn("401", res.extra["api_fallback_reason"])
         self.assertTrue(res.fetched_at.startswith("2023-11-14"), res.fetched_at)  # the log's age, not now
+
+    def test_codex_and_freebuff_answers_without_figures_are_errors(self) -> None:
+        response = mock.MagicMock()
+        response.__enter__.return_value.read.return_value = b'{"rate_limit": null}'  # invented shape
+        with TemporaryDirectory() as tmp:
+            (Path(tmp) / "auth.json").write_text(json.dumps({"tokens": {"access_token": "t"}}), encoding="utf-8")
+            with mock.patch.dict("os.environ", {"CODEX_HOME": tmp}), \
+                    mock.patch("urllib.request.urlopen", return_value=response):
+                self.assertIn("No quota windows", codex.fetch().error)
+        response.__enter__.return_value.read.return_value = b"{}"
+        with mock.patch.object(freebuff, "_load_token", return_value="tok"), \
+                mock.patch("urllib.request.urlopen", return_value=response):
+            self.assertIn("No freebucks", freebuff.fetch().error)
 
     def test_agy_parses_json_output(self) -> None:
         sample = {
@@ -260,6 +293,18 @@ class RenderTests(unittest.TestCase):
         self.assertIn("Claude", full)
         self.assertIn("49.0%", full)
         self.assertIn("AI USAGE", hud)
+
+
+    def test_an_expired_window_shows_no_percentage(self) -> None:
+        item = ProviderUsage(
+            provider="grok", display_name="Grok", as_of="as of Fri 13:06",
+            windows=[QuotaWindow(label="weekly plan", used_pct=28.0, remaining_pct=72.0, expired=True)],
+        )
+        for hud in (False, True):
+            out = render_dashboard([item], hud=hud)
+            self.assertNotIn("72", out)
+            self.assertIn("reset since last reading", out)
+            self.assertIn("as of Fri 13:06", out)
 
 
 if __name__ == "__main__":

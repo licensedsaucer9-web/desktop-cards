@@ -118,5 +118,7 @@ def fetch(offline: bool = False) -> ProviderUsage:
         return failed("Unexpected response from freebuff session API")
 
     windows, extra, plan = parse_session(data)
+    if not windows and "freebucks" not in extra:
+        return failed("No freebucks figures in the freebuff answer")
     return ProviderUsage(provider="freebuff", display_name="Freebuff", plan=plan, windows=windows,
                          source="freebuff-api", extra=extra)

@@ -43,8 +43,8 @@ CardFrame {
     }
 
     Text {
-        visible: src.error !== "" && card.providers.length === 0
-        text: src.error
+        visible: src.error !== ""
+        text: card.providers.length === 0 ? src.error : "refresh failing: showing earlier figures"
         color: Theme.red
         font.pixelSize: Theme.fontMeta
     }
@@ -89,8 +89,8 @@ CardFrame {
                 }
                 Item { Layout.fillWidth: true }
                 Text {
-                    visible: !!modelData.stale
-                    text: "stale"
+                    visible: !!(modelData.stale || modelData.as_of)
+                    text: [modelData.stale ? "stale" : "", modelData.as_of || ""].filter(Boolean).join(" · ")
                     color: Theme.yellow
                     font.pixelSize: Theme.fontMeta
                 }
@@ -125,23 +125,23 @@ CardFrame {
                         radius: 3
                         color: Theme.fg(0.14)
                         Rectangle {
-                            width: Math.max(0, Math.min(parent.width, parent.width * ((modelData.remaining_pct || 0) / 100.0)))
+                            width: modelData.expired ? 0 : Math.max(0, Math.min(parent.width, parent.width * ((modelData.remaining_pct || 0) / 100.0)))
                             height: parent.height
                             radius: 3
                             color: card.barColor(modelData.remaining_pct || 0)
                         }
                     }
                     Text {
-                        text: Math.round(modelData.remaining_pct || 0) + "%"
-                        color: card.barColor(modelData.remaining_pct || 0)
+                        text: modelData.expired ? "—" : Math.round(modelData.remaining_pct || 0) + "%"
+                        color: modelData.expired ? Theme.fg(0.50) : card.barColor(modelData.remaining_pct || 0)
                         font.pixelSize: Theme.fontBody
                         font.bold: true
                         Layout.preferredWidth: 34
                         horizontalAlignment: Text.AlignRight
                     }
                     Text {
-                        text: "↻ " + card.formatReset(modelData.resets_at)
-                        color: Theme.cyan
+                        text: modelData.expired ? "reset since last reading" : "↻ " + card.formatReset(modelData.resets_at)
+                        color: modelData.expired ? Theme.fg(0.50) : Theme.cyan
                         font.pixelSize: Theme.fontMeta
                         Layout.fillWidth: true
                         elide: Text.ElideRight

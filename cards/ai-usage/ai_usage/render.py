@@ -66,6 +66,9 @@ def _format_window_line(
     label_width: int,
     now: datetime,
 ) -> str:
+    if win.expired:
+        label = win.label[:label_width].ljust(label_width)
+        return f"  {WHITE}{label}{RESET} {DIM}{'░' * bar_width}     —  reset since last reading{RESET}"
     countdown, clock = format_reset(win.resets_at, now=now)
     color = _color_for_remaining(win.remaining_pct)
     pct_str = f"{win.remaining_pct:5.1f}%".rstrip("0").rstrip(".")
@@ -124,6 +127,8 @@ def render_dashboard(
         stale_badge = ""
         if item.stale:
             stale_badge = f"  {YELLOW}[stale {_format_age(age)}]{RESET}"
+        elif item.as_of:
+            stale_badge = f"  {YELLOW}[{item.as_of}]{RESET}"
         elif age is not None and age > 90 and not hud:
             stale_badge = f"  {DIM}[cached {_format_age(age)}]{RESET}"
 

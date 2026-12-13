@@ -17,6 +17,7 @@ class QuotaWindow:
     resets_at: str | None = None
     window_label: str | None = None
     note: str | None = None
+    expired: bool = False  # reset since the reading was taken: the percentages are the old period's
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -37,6 +38,7 @@ class ProviderUsage:
     stale: bool = False
     error: str | None = None
     extra: dict[str, Any] = field(default_factory=dict)
+    as_of: str = ""  # set on output when the reading is old enough to need saying
 
     def to_dict(self) -> dict[str, Any]:
         d = asdict(self)

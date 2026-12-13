@@ -166,6 +166,55 @@ class FetchAllTests(IsolatedCache):
         self.assertFalse(saved.stale)
         self.assertIsNone(saved.error)
 
+    def test_a_failing_provider_is_not_retried_on_every_tick(self) -> None:
+        self.outcome["claude"] = failed("claude", "HTTP 429")
+        for _ in range(3):
+            [item] = providers.fetch_all(["claude"])
+            self.assertEqual(item.error, "HTTP 429")  # still reported, never turned into data
+        self.assertEqual(self.calls, ["claude"])
+
+    def test_the_backoff_still_serves_the_good_snapshot_as_stale(self) -> None:
+        cache.save_cache({"claude": good("claude", seconds_ago=3600, used=33)})
+        self.outcome["claude"] = failed("claude", "HTTP 500")
+        providers.fetch_all(["claude"])
+        [item] = providers.fetch_all(["claude"])
+        self.assertEqual(self.calls, ["claude"])
+        self.assertEqual((item.stale, item.windows[0].used_pct, item.extra["last_error"]), (True, 33, "HTTP 500"))
+
+    def test_the_backoff_ends_and_force_skips_it(self) -> None:
+        self.outcome["claude"] = failed("claude")
+        providers.fetch_all(["claude"])
+        providers.fetch_all(["claude"], force=True)
+        self.assertEqual(len(self.calls), 2)
+        later = datetime.now(timezone.utc) + timedelta(seconds=providers.FAILURE_BACKOFF_SECONDS + 1)
+        with mock.patch.object(providers, "_now", return_value=later):
+            providers.fetch_all(["claude"])
+        self.assertEqual(len(self.calls), 3)
+
+    def test_success_clears_the_failure(self) -> None:
+        self.outcome["claude"] = failed("claude")
+        providers.fetch_all(["claude"])
+        self.outcome["claude"] = good("claude")
+        providers.fetch_all(["claude"], force=True)
+        self.assertEqual(cache.load_failures(), {})
+
+    def test_an_offline_run_does_not_delay_the_next_online_one(self) -> None:
+        self.outcome["claude"] = failed("claude", "Offline mode")
+        providers.fetch_all(["claude"], offline=True)
+        providers.fetch_all(["claude"])
+        self.assertEqual(len(self.calls), 2)
+
+    def test_a_stale_local_fallback_backs_off_and_never_replaces_a_newer_snapshot(self) -> None:
+        cache.save_cache({"codex": good("codex", seconds_ago=60, used=50)})
+        older = good("codex", seconds_ago=86400, used=3)
+        older.stale = True
+        older.extra["api_fallback_reason"] = "HTTP 401"
+        self.outcome["codex"] = older
+        for _ in range(2):
+            [item] = providers.fetch_all(["codex"])
+            self.assertEqual((item.stale, item.windows[0].used_pct), (True, 50))
+        self.assertEqual(self.calls, ["codex"])
+
     def test_unknown_names_are_ignored_and_order_follows_the_request(self) -> None:
         self.outcome.update(claude=good("claude"), codex=good("codex"))
         items = providers.fetch_all(["codex", "nope", "claude"])
@@ -177,6 +226,52 @@ class FetchAllTests(IsolatedCache):
         with mock.patch.dict(providers.PROVIDERS, table, clear=True):
             providers.fetch_all(offline=True)
         self.assertEqual(seen, [True])
+
+
+class AgeTests(unittest.TestCase):
+    """What a reader is told about old readings. `now` is fixed: Sunday 2026-12-13 12:00 UTC."""
+
+    NOW = datetime(2026, 12, 13, 12, 0, tzinfo=timezone.utc)
+
+    def entry(self, fetched_at: str, resets_at: str | None = None) -> ProviderUsage:
+        item = good("grok")
+        item.fetched_at = fetched_at
+        item.windows[0].resets_at = resets_at
+        providers.annotate_age(item, now=self.NOW)
+        return item
+
+    def local(self, iso_time: str, fmt: str) -> str:
+        return datetime.fromisoformat(iso_time).astimezone().strftime(fmt)
+
+    def test_a_recent_reading_needs_no_label(self) -> None:
+        self.assertEqual(self.entry("2026-12-13T11:55:00+00:00").as_of, "")
+
+    def test_an_old_reading_says_when_it_was_taken(self) -> None:
+        taken = "2026-12-11T12:06:00+00:00"
+        self.assertEqual(self.entry(taken).as_of, "as of " + self.local(taken, "%a %H:%M"))
+        older = "2026-11-20T12:06:00+00:00"
+        self.assertEqual(self.entry(older).as_of, "as of " + self.local(older, "%-d %b"))
+        self.assertEqual(self.entry("").as_of, "age unknown")
+
+    def test_a_window_that_reset_after_the_reading_is_expired(self) -> None:
+        item = self.entry("2026-12-11T12:00:00+00:00", resets_at="2026-12-12T05:00:00+00:00")
+        self.assertTrue(item.windows[0].expired)
+
+    def test_a_window_is_not_expired_before_its_reset_or_when_read_after_it(self) -> None:
+        self.assertFalse(self.entry("2026-12-11T12:00:00+00:00", "2026-12-15T05:00:00+00:00").windows[0].expired)
+        self.assertFalse(self.entry("2026-12-13T11:59:00+00:00", "2026-12-13T11:00:00+00:00").windows[0].expired)
+        self.assertFalse(self.entry("2026-12-11T12:00:00+00:00", None).windows[0].expired)
+
+    def test_fetch_all_labels_its_results_but_not_the_cache(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {"XDG_CACHE_HOME": tmp}):
+            old = good("grok", seconds_ago=3 * 86400)
+            old.windows[0].resets_at = iso(86400)
+            with mock.patch.dict(providers.PROVIDERS, {"grok": (lambda offline: old, 10)}, clear=True):
+                [item] = providers.fetch_all()
+            saved = cache.load_cache()["grok"]
+        self.assertTrue(item.as_of.startswith("as of "))
+        self.assertTrue(item.windows[0].expired)
+        self.assertEqual((saved.as_of, saved.windows[0].expired), ("", False))
 
 
 class ClaudeProviderTests(unittest.TestCase):
@@ -250,6 +345,11 @@ class ClaudeProviderTests(unittest.TestCase):
             self.assertIn("Request failed", claude.fetch().error)
         with mock.patch("urllib.request.urlopen", side_effect=TimeoutError()):
             self.assertIn("Request failed", claude.fetch().error)
+
+    def test_an_answer_without_any_window_is_an_error_not_an_empty_reading(self) -> None:
+        self.credentials()
+        with self.respond({"unexpected": True}):  # invented: a changed response shape
+            self.assertIn("No quota windows", claude.fetch().error)
 
     def test_config_dir_override_order(self) -> None:
         with mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": "/a", "OMARCHY_AGENT_CLAUDE_HOME": "/b"}):

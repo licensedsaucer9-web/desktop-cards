@@ -1,4 +1,7 @@
-"""Grok CLI usage provider (reads local fulcrum-grok-meter cache & ~/.grok/logs/unified.jsonl)."""
+"""Grok CLI usage provider (reads local fulcrum-grok-meter cache & ~/.grok/logs/unified.jsonl).
+
+Both are records of the last time the Grok CLI itself asked xAI for billing; nothing here asks xAI.
+"""
 
 from __future__ import annotations
 
@@ -41,62 +44,54 @@ def _read_meter_cache() -> tuple[dict[str, Any] | None, str | None]:
     plan = data.get("plan") if isinstance(data, dict) else None
     if not isinstance(plan, dict):
         return None, None
-    return plan, plan.get("fetchedAt") or data.get("updatedAt")
+    return plan, plan.get("fetchedAt")
 
 
-def _read_unified_log_tail(max_bytes: int = 1024 * 1024) -> tuple[dict[str, Any] | None, str | None]:
-    log_path = _grok_dir() / "logs" / "unified.jsonl"
-    if not log_path.exists():
-        return None, None
+def _val(raw: Any) -> Any:
+    """Money fields are logged as {"val": N}."""
+    return raw.get("val") if isinstance(raw, dict) else None
+
+
+def _plan_from_log_line(line: str) -> tuple[dict[str, Any], str | None] | None:
     try:
-        size = log_path.stat().st_size
-        with log_path.open("rb") as f:
-            if size > max_bytes:
-                f.seek(size - max_bytes)
-                f.readline()  # discard partial line
-            lines = f.read().decode("utf-8", errors="ignore").splitlines()
-    except OSError:
-        return None, None
-
-    for line in reversed(lines):
-        if "billing: fetched credits config" not in line and "creditUsagePercent" not in line:
-            continue
-        try:
-            obj = json.loads(line)
-        except json.JSONDecodeError:
-            continue
+        obj = json.loads(line)
         ctx = obj.get("ctx")
-        if isinstance(ctx, str):
-            try:
-                ctx = json.loads(ctx)
-            except json.JSONDecodeError:
-                continue
-        if not isinstance(ctx, dict):
-            continue
-        if ctx.get("creditUsagePercent") is None and ctx.get("currentPeriod") is None:
-            continue
-        used = ctx.get("creditUsagePercent")
-        period = ctx.get("currentPeriod") or {}
-        tier = ctx.get("subscriptionTier") or ctx.get("tier")
-        plan = {
-            "tier": tier,
-            "usedPct": used,
-            "leftPct": clamp_pct(100.0 - float(used)) if used is not None else None,
-            "periodType": period.get("periodType") or "weekly",
-            "periodEnd": period.get("end") or period.get("periodEnd"),
-            "prepaidBalanceUsd": ctx.get("prepaidBalanceUsd"),
-            "onDemandCapUsd": ctx.get("onDemandCapUsd"),
-            "onDemandUsedUsd": ctx.get("onDemandUsedUsd"),
-            "fetchedAt": obj.get("ts"),
-        }
-        return plan, obj.get("ts")
-    return None, None
+        config = ctx["config"]
+        used = float(config["creditUsagePercent"])
+        period = config.get("currentPeriod") or {}
+        period_type = str(period.get("type") or "").replace("USAGE_PERIOD_TYPE_", "").lower()
+    except (AttributeError, KeyError, TypeError, ValueError):
+        return None
+    plan = {
+        "tier": ctx.get("subscriptionTier"),
+        "usedPct": used,
+        "leftPct": clamp_pct(100.0 - used),
+        "periodType": period_type or "weekly",
+        "periodEnd": period.get("end") or config.get("billingPeriodEnd"),
+        "prepaidBalanceUsd": _val(config.get("prepaidBalance")),
+        "onDemandCapUsd": _val(config.get("onDemandCap")),
+        "onDemandUsedUsd": _val(config.get("onDemandUsed")),
+    }
+    return plan, obj.get("ts")
+
+
+def _read_unified_log() -> tuple[dict[str, Any] | None, str | None]:
+    """The last billing record. The whole log is scanned: these lines are rare and can be far from the end."""
+    found: tuple[dict[str, Any] | None, str | None] = (None, None)
+    try:
+        with (_grok_dir() / "logs" / "unified.jsonl").open(encoding="utf-8", errors="ignore") as f:
+            for line in f:
+                if "billing: fetched credits config" in line:
+                    found = _plan_from_log_line(line) or found
+    except OSError:
+        pass
+    return found
 
 
 def fetch(offline: bool = False) -> ProviderUsage:
     del offline  # 100% local reader
     meter_plan, meter_ts = _read_meter_cache()
-    log_plan, log_ts = _read_unified_log_tail()
+    log_plan, log_ts = _read_unified_log()
 
     chosen = meter_plan
     source = "grok-meter"
@@ -144,12 +139,12 @@ def fetch(offline: bool = False) -> ProviderUsage:
 
     extra: dict[str, Any] = {}
     if chosen.get("prepaidBalanceUsd") is not None:
-        # Grok's billing config reports prepaidBalance in cents despite the *Usd key in fulcrum-grok-meter.
+        # Cents, despite the *Usd key: {"val": 49} is $0.49.
         extra["prepaid_usd"] = round(float(chosen["prepaidBalanceUsd"]) / 100.0, 2)
-    if chosen.get("onDemandUsedUsd") is not None:
-        extra["ondemand_used_usd"] = round(float(chosen["onDemandUsedUsd"]) / 100.0, 2)
-    if chosen.get("onDemandCapUsd") is not None:
-        extra["ondemand_cap_usd"] = round(float(chosen["onDemandCapUsd"]) / 100.0, 2)
+    # The on-demand unit is unverified, so these are passed on as logged, for --json readers only.
+    for field, key in (("onDemandUsedUsd", "ondemand_used_raw"), ("onDemandCapUsd", "ondemand_cap_raw")):
+        if chosen.get(field) is not None:
+            extra[key] = chosen[field]
 
     return ProviderUsage(
         provider="grok",
@@ -157,6 +152,6 @@ def fetch(offline: bool = False) -> ProviderUsage:
         plan=chosen.get("tier"),
         windows=windows,
         source=source,
-        fetched_at=chosen_ts or ProviderUsage(provider="grok", display_name="Grok").fetched_at,
+        fetched_at=chosen_ts or "",  # unknown age, never "now"
         extra=extra,
     )
