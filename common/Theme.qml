@@ -36,6 +36,7 @@ Singleton {
     property color cyan: "#83c092"
     property color green: "#a7c080"
     property color yellow: "#dbbc7f"
+    property color orange: "#e69875"
     property color red: "#e67e80"
 
     function fg(alpha) {
@@ -60,6 +61,7 @@ Singleton {
         if (map.cyan || map.accent) root.cyan = map.cyan || map.accent
         if (map.green) root.green = map.green
         if (map.yellow) root.yellow = map.yellow
+        if (map.orange) root.orange = map.orange
         if (map.red) root.red = map.red
     }
 
