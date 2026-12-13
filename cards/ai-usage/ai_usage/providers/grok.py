@@ -137,14 +137,16 @@ def fetch(offline: bool = False) -> ProviderUsage:
         )
     ]
 
-    extra: dict[str, Any] = {}
-    if chosen.get("prepaidBalanceUsd") is not None:
-        # Grok's billing config reports prepaidBalance in cents despite the *Usd key in fulcrum-grok-meter.
-        extra["prepaid_usd"] = round(float(chosen["prepaidBalanceUsd"]) / 100.0, 2)
-    if chosen.get("onDemandUsedUsd") is not None:
-        extra["ondemand_used_usd"] = round(float(chosen["onDemandUsedUsd"]) / 100.0, 2)
-    if chosen.get("onDemandCapUsd") is not None:
-        extra["ondemand_cap_usd"] = round(float(chosen["onDemandCapUsd"]) / 100.0, 2)
+    # Money fields are passed on as logged, for --json readers only: their unit is unverified (cents or dollars).
+    extra: dict[str, Any] = {
+        key: chosen[field]
+        for field, key in (
+            ("prepaidBalanceUsd", "prepaid_balance_raw"),
+            ("onDemandUsedUsd", "ondemand_used_raw"),
+            ("onDemandCapUsd", "ondemand_cap_raw"),
+        )
+        if chosen.get(field) is not None
+    }
 
     return ProviderUsage(
         provider="grok",

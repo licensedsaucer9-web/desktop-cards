@@ -72,13 +72,6 @@ CardFrame {
                     font.pixelSize: Theme.fontBody
                 }
                 Text {
-                    visible: !!(modelData.extra && modelData.extra.prepaid_usd !== undefined)
-                    text: (modelData.extra && modelData.extra.prepaid_usd !== undefined)
-                          ? ("· $" + Number(modelData.extra.prepaid_usd).toFixed(2) + " prepaid") : ""
-                    color: Theme.fg(0.50)
-                    font.pixelSize: Theme.fontBody
-                }
-                Text {
                     visible: !!(modelData.extra && modelData.extra.freebucks !== undefined)
                     text: (modelData.extra && modelData.extra.freebucks !== undefined)
                           ? ("· " + modelData.extra.freebucks + " freebucks"

@@ -18,7 +18,7 @@ def sample_provider():
         provider="x", display_name="X", plan="pro", stale=True, error="e",
         windows=[QuotaWindow(label="5h", used_pct=10.0, remaining_pct=90.0, resets_at="2026-12-07T00:00:00Z")],
         # every extra a provider can set that the card shows
-        extra={"prepaid_usd": 1.0, "freebucks": 105, "freebucks_wallet": 5},
+        extra={"freebucks": 105, "freebucks_wallet": 5},
     )
 
 
