@@ -43,6 +43,27 @@ test.sh              every card's tests the same way, then qmllint
    of the existing ones): the QML may only read fields the JSON has.
 4. Add the card to `shell.qml` (`import "cards/<name>"` and one line in a stack's `ColumnLayout`).
 
+## Requirements
+
+Everything comes from the host: the Python packages have no third-party dependencies and there is no lockfile. The
+versions below are the ones tested on 2026-12-13. They are the supported set, not enforced minimums: nothing checks
+them at run time, so after upgrading one, run `./test.sh` and check the cards with a peek.
+
+| Requirement | Tested version | Needed for |
+| --- | --- | --- |
+| Quickshell (`quickshell`, also installed as `qs`) | 0.3.2 (package `quickshell 0.3.2.r7.g2b4501a-15`, from Omarchy) | running the cards and the IPC calls |
+| Qt 6, with QtQuick and QtQuick.Layouts (`qt6-base`, `qt6-declarative`, `qt6-wayland`) | 6.12.1 | the QML; `qmllint` in `./test.sh` (skipped if missing) |
+| Hyprland | 0.57.2 | the desktop the layer-shell windows and key bindings are set up for |
+| Python | 3.14.10 (`pyproject.toml` requires 3.11 or newer) | every card's producer |
+| `git` | 2.56.1 | repos and theme cards |
+| `gh` (package `github-cli`), logged in | 2.106.0 | repos card |
+| `tuitype` checkout at `~/src/tuitype` (or `TUITYPE_REPO`) | 0.1.0, commit `de21ef5` | tuitype card and its contract test; run from source with `python3 -m tuitype`, so no `tuitype` command on `PATH` is needed |
+| `agy` (Antigravity CLI), logged in | 1.5.30 | the AGY row of the AI usage card; found on `PATH`, in mise's `antigravity-cli` install or in `~/.local/bin` |
+| `secret-tool` (package `libsecret`) | 0.21.8.2 | the Freebuff row, only when its token is kept in the desktop keyring |
+
+The Claude, Codex and Grok rows need no command from those tools at run time: they read the login and session files
+the CLIs leave behind.
+
 ## Running
 
 ```
