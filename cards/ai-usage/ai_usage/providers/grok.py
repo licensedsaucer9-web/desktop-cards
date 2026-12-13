@@ -1,12 +1,17 @@
-"""Grok CLI usage provider (reads local fulcrum-grok-meter cache & ~/.grok/logs/unified.jsonl).
+"""Grok CLI usage provider.
 
-Both are records of the last time the Grok CLI itself asked xAI for billing; nothing here asks xAI.
+Asks the billing endpoint the Grok CLI itself uses for ``/usage``, with the CLI's stored key (read only; never
+refreshed). If that fails, falls back to what the CLI last fetched: ~/.grok/logs/unified.jsonl and the
+fulcrum-grok-meter cache.
 """
 
 from __future__ import annotations
 
 import json
 import os
+import urllib.error
+import urllib.request
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -16,6 +21,9 @@ from ai_usage.models import (
     clamp_pct,
     parse_iso_or_epoch,
 )
+
+BILLING_URL = "https://cli-chat-proxy.grok.com/v1/billing?format=credits"
+USER_AGENT = "desktop-cards-ai-usage"
 
 
 def _grok_dir() -> Path:
@@ -52,18 +60,13 @@ def _val(raw: Any) -> Any:
     return raw.get("val") if isinstance(raw, dict) else None
 
 
-def _plan_from_log_line(line: str) -> tuple[dict[str, Any], str | None] | None:
-    try:
-        obj = json.loads(line)
-        ctx = obj.get("ctx")
-        config = ctx["config"]
-        used = float(config["creditUsagePercent"])
-        period = config.get("currentPeriod") or {}
-        period_type = str(period.get("type") or "").replace("USAGE_PERIOD_TYPE_", "").lower()
-    except (AttributeError, KeyError, TypeError, ValueError):
-        return None
-    plan = {
-        "tier": ctx.get("subscriptionTier"),
+def _plan_from_config(config: dict[str, Any], tier: str | None) -> dict[str, Any]:
+    """The billing ``config`` object, as answered by the endpoint and as logged by the CLI."""
+    used = float(config["creditUsagePercent"])
+    period = config.get("currentPeriod") or {}
+    period_type = str(period.get("type") or "").replace("USAGE_PERIOD_TYPE_", "").lower()
+    return {
+        "tier": tier,
         "usedPct": used,
         "leftPct": clamp_pct(100.0 - used),
         "periodType": period_type or "weekly",
@@ -72,6 +75,15 @@ def _plan_from_log_line(line: str) -> tuple[dict[str, Any], str | None] | None:
         "onDemandCapUsd": _val(config.get("onDemandCap")),
         "onDemandUsedUsd": _val(config.get("onDemandUsed")),
     }
+
+
+def _plan_from_log_line(line: str) -> tuple[dict[str, Any], str | None] | None:
+    try:
+        obj = json.loads(line)
+        ctx = obj.get("ctx")
+        plan = _plan_from_config(ctx["config"], ctx.get("subscriptionTier"))
+    except (AttributeError, KeyError, TypeError, ValueError):
+        return None
     return plan, obj.get("ts")
 
 
@@ -88,8 +100,8 @@ def _read_unified_log() -> tuple[dict[str, Any] | None, str | None]:
     return found
 
 
-def fetch(offline: bool = False) -> ProviderUsage:
-    del offline  # 100% local reader
+def _local_reading() -> ProviderUsage:
+    """What the CLI last fetched, dated when it did."""
     meter_plan, meter_ts = _read_meter_cache()
     log_plan, log_ts = _read_unified_log()
 
@@ -113,6 +125,10 @@ def fetch(offline: bool = False) -> ProviderUsage:
             error="No Grok billing data found in ~/.fulcrum-grok-meter or ~/.grok/logs/unified.jsonl",
         )
 
+    return _usage(chosen, source, chosen_ts or "")  # unknown age, never "now"
+
+
+def _usage(chosen: dict[str, Any], source: str, fetched_at: str) -> ProviderUsage:
     used_raw = chosen.get("usedPct")
     left_raw = chosen.get("leftPct")
     if used_raw is None and left_raw is None:
@@ -152,6 +168,48 @@ def fetch(offline: bool = False) -> ProviderUsage:
         plan=chosen.get("tier"),
         windows=windows,
         source=source,
-        fetched_at=chosen_ts or "",  # unknown age, never "now"
+        fetched_at=fetched_at,
         extra=extra,
     )
+
+
+def _load_token() -> str | None:
+    """The key of the single login in auth.json."""
+    try:
+        data = json.loads((_grok_dir() / "auth.json").read_text(encoding="utf-8"))
+        [entry] = data.values()
+        key = entry["key"]
+    except (OSError, AttributeError, KeyError, TypeError, ValueError):
+        return None
+    return key if isinstance(key, str) and key else None
+
+
+def _fetch_live(token: str, tier: str | None) -> ProviderUsage:
+    req = urllib.request.Request(BILLING_URL, headers={"Accept": "application/json", "User-Agent": USER_AGENT})
+    req.add_unredirected_header("Authorization", f"Bearer {token}")  # never follows a redirect elsewhere
+    with urllib.request.urlopen(req, timeout=8) as resp:
+        data = json.loads(resp.read().decode("utf-8"))
+    plan = _plan_from_config(data["config"], tier)
+    return _usage(plan, "grok-api", datetime.now(timezone.utc).isoformat())
+
+
+def fetch(offline: bool = False) -> ProviderUsage:
+    local = _local_reading()
+    token = None if offline else _load_token()
+    if offline:
+        reason = "Offline mode"
+    elif token is None:
+        reason = "No Grok login in auth.json"
+    else:
+        try:
+            return _fetch_live(token, local.plan)  # the answer has no tier; the CLI's log does
+        except urllib.error.HTTPError as exc:
+            reason = f"HTTP {exc.code} from Grok billing API"
+        except Exception as exc:  # noqa: BLE001 - only the type: some messages quote the request headers
+            reason = f"Grok billing request failed ({type(exc).__name__})"
+    if local.error:
+        local.error = f"{reason}; {local.error}"
+    else:
+        local.stale = True  # so it never replaces a newer snapshot in the cache
+        local.extra["api_fallback_reason"] = reason
+    return local

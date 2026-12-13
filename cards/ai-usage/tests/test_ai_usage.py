@@ -2,15 +2,17 @@
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import unittest
 import urllib.error
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import mock
 
+from ai_usage.cache import load_cache, save_cache
 from ai_usage.models import (
     ProviderUsage,
     QuotaWindow,
@@ -18,7 +20,7 @@ from ai_usage.models import (
     format_reset,
     format_window_duration,
 )
-from ai_usage.providers import agy, codex, freebuff, grok
+from ai_usage.providers import agy, codex, fetch_all, freebuff, grok
 from ai_usage.render import render_dashboard
 
 
@@ -67,6 +69,9 @@ class GrokTests(unittest.TestCase):
         env = mock.patch.dict("os.environ", {"FULCRUM_GROK_METER_DIR": str(self.root), "GROK_HOME": str(self.root)})
         env.start()
         self.addCleanup(env.stop)
+        network = mock.patch("urllib.request.urlopen", side_effect=AssertionError("network"))
+        network.start()
+        self.addCleanup(network.stop)
 
     def test_a_billing_line_far_from_the_end_of_the_log_is_still_found(self) -> None:
         filler = ('{"msg":"inference_done","pad":"' + "x" * 1000 + '"}\n') * 1500
@@ -78,6 +83,126 @@ class GrokTests(unittest.TestCase):
         (self.root / "latest.json").write_text(
             json.dumps({"plan": {"usedPct": 10, "leftPct": 90}, "updatedAt": "2026-12-13T08:08:08Z"}), encoding="utf-8")
         self.assertEqual(grok.fetch().fetched_at, "")
+
+
+# The shape of a real /v1/billing?format=credits answer (2026-12-13); invented token, no account data.
+GROK_LIVE_ANSWER = {
+    "config": {
+        "creditUsagePercent": 74.0,
+        "currentPeriod": {"type": "USAGE_PERIOD_TYPE_WEEKLY", "start": "2026-12-08T05:10:21.794+00:00",
+                          "end": "2026-12-15T05:10:21.794+00:00"},
+        "prepaidBalance": {"val": 49},
+        "isUnifiedBillingUser": True,
+        "billingPeriodStart": "2026-12-08T05:10:21.794+00:00",
+        "billingPeriodEnd": "2026-12-15T05:10:21.794+00:00",
+    }
+}
+FAKE_TOKEN = "fake-grok-token"
+
+
+class GrokLiveTests(unittest.TestCase):
+    def setUp(self) -> None:
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        (self.root / "logs").mkdir()
+        (self.root / "logs" / "unified.jsonl").write_text(GROK_BILLING_LINE + "\n", encoding="utf-8")
+        self.login(FAKE_TOKEN)
+        env = mock.patch.dict("os.environ", {"FULCRUM_GROK_METER_DIR": str(self.root), "GROK_HOME": str(self.root),
+                                             "XDG_CACHE_HOME": str(self.root / "cache")})
+        env.start()
+        self.addCleanup(env.stop)
+        network = mock.patch("urllib.request.urlopen")
+        self.urlopen = network.start()
+        self.addCleanup(network.stop)
+        self.answer(GROK_LIVE_ANSWER)
+
+    def login(self, token: str) -> None:
+        (self.root / "auth.json").write_text(json.dumps({"https://auth.invalid::client": {"key": token}}))
+
+    def answer(self, payload: object) -> None:
+        body = payload if isinstance(payload, bytes) else json.dumps(payload).encode()
+        self.urlopen.return_value.__enter__.return_value.read.return_value = body
+
+    def assert_fell_back(self, result: ProviderUsage, reason: str) -> None:
+        self.assertEqual((result.source, result.stale, result.error), ("grok-log", True, None))
+        self.assertEqual(result.windows[0].used_pct, 28.0)
+        self.assertEqual(result.fetched_at, "2026-12-11T12:06:08.642Z")
+        self.assertIn(reason, result.extra["api_fallback_reason"])
+        self.assertNotIn(FAKE_TOKEN, json.dumps(result.to_dict()))
+
+    def test_the_live_figure_is_used(self) -> None:
+        result = grok.fetch()
+        request = self.urlopen.call_args[0][0]
+        self.assertEqual(request.full_url, "https://cli-chat-proxy.grok.com/v1/billing?format=credits")
+        self.assertEqual(request.get_header("Authorization"), f"Bearer {FAKE_TOKEN}")
+        self.assertNotIn("Authorization", request.headers)  # not carried over to a redirect
+        self.assertIn("desktop-cards", request.get_header("User-agent"))
+        self.assertEqual((result.source, result.stale, result.plan), ("grok-api", False, "SuperGrok"))
+        window = result.windows[0]
+        self.assertEqual((window.used_pct, window.remaining_pct, window.label), (74.0, 26.0, "weekly plan"))
+        self.assertEqual(window.resets_at, "2026-12-15T05:10:21.794+00:00")
+        self.assertEqual(result.extra, {"prepaid_usd": 0.49})
+        self.assertNotEqual(result.fetched_at, "2026-12-11T12:06:08.642Z")
+        self.assertNotIn(FAKE_TOKEN, json.dumps(result.to_dict()))
+
+    def test_request_failures_fall_back_to_the_log(self) -> None:
+        url = "https://cli-chat-proxy.grok.com"
+        for failure, reason in (
+            (urllib.error.HTTPError(url, 401, "expired", {}, io.BytesIO()), "HTTP 401"),
+            (urllib.error.URLError("down"), "URLError"),
+            (TimeoutError(), "TimeoutError"),
+            (ValueError(f"Invalid header value b'Bearer {FAKE_TOKEN}'"), "ValueError"),
+        ):
+            with self.subTest(reason):
+                self.urlopen.side_effect = failure
+                self.assert_fell_back(grok.fetch(), reason)
+
+    def test_a_changed_answer_falls_back_to_the_log(self) -> None:
+        for payload in (b"<html>", [], {}, {"config": []}, {"config": {}},
+                        {"config": {"creditUsagePercent": "lots"}},
+                        {"config": {"creditUsagePercent": 1, "currentPeriod": "weekly"}},
+                        {"config": {"creditUsagePercent": 1, "prepaidBalance": {"val": "x"}}}):
+            with self.subTest(payload=payload):
+                self.answer(payload)
+                self.assert_fell_back(grok.fetch(), "request failed")
+
+    def test_without_a_usable_login_nothing_is_asked(self) -> None:
+        for text in (None, "{nope", "[]", "{}", '{"a": {}}', '{"a": {"key": 5}}'):
+            with self.subTest(text=text):
+                (self.root / "auth.json").unlink(missing_ok=True)
+                if text is not None:
+                    (self.root / "auth.json").write_text(text)
+                self.assert_fell_back(grok.fetch(), "No Grok login")
+        self.urlopen.assert_not_called()
+
+    def test_offline_asks_nothing(self) -> None:
+        self.assert_fell_back(grok.fetch(offline=True), "Offline")
+        self.urlopen.assert_not_called()
+
+    def test_with_no_local_reading_either_the_error_says_both(self) -> None:
+        (self.root / "logs" / "unified.jsonl").unlink()
+        self.urlopen.side_effect = urllib.error.URLError("down")
+        result = grok.fetch()
+        self.assertIn("URLError", result.error)
+        self.assertIn("No Grok billing data", result.error)
+
+    def test_a_failure_keeps_the_newer_live_snapshot_and_backs_off(self) -> None:
+        [live] = fetch_all(["grok"])
+        saved = load_cache()["grok"]
+        saved.fetched_at = (datetime.now(timezone.utc) - timedelta(minutes=2)).isoformat()
+        save_cache({"grok": saved})
+        self.urlopen.side_effect = urllib.error.URLError("down")
+        for _ in range(2):
+            [item] = fetch_all(["grok"])
+            self.assertEqual((item.source, item.stale, item.windows[0].used_pct), ("grok-api", True, 74.0))
+        self.assertEqual(self.urlopen.call_count, 2)  # one success, one failure, then backoff
+        self.assertEqual(load_cache()["grok"].fetched_at, saved.fetched_at)
+
+    def test_the_live_answer_is_reused_for_a_minute(self) -> None:
+        fetch_all(["grok"])
+        fetch_all(["grok"])
+        self.assertEqual(self.urlopen.call_count, 1)
 
 
 class ProvidersTests(unittest.TestCase):
@@ -110,7 +235,7 @@ class ProvidersTests(unittest.TestCase):
                 "os.environ",
                 {"FULCRUM_GROK_METER_DIR": str(meter_dir), "GROK_HOME": str(grok_dir)},
             ):
-                res = grok.fetch()
+                res = grok.fetch()  # no auth.json there, so no request
 
             self.assertEqual(res.provider, "grok")
             self.assertEqual(res.plan, "SuperGrok")
@@ -120,7 +245,7 @@ class ProvidersTests(unittest.TestCase):
             self.assertEqual(res.windows[0].resets_at, "2026-12-15T05:10:21.794+00:00")
             self.assertEqual(res.fetched_at, "2026-12-11T12:06:08.642Z")
             # the log's 49 is cents
-            self.assertEqual(res.extra, {"prepaid_usd": 0.49})
+            self.assertEqual(res.extra, {"prepaid_usd": 0.49, "api_fallback_reason": "No Grok login in auth.json"})
             self.assertIn("$0.49 prepaid", render_dashboard([res]))
 
     def test_codex_local_session_fallback(self) -> None:

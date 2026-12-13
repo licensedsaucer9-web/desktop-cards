@@ -15,7 +15,7 @@ FetchFn = Callable[[bool], ProviderUsage]
 PROVIDERS: dict[str, tuple[FetchFn, int]] = {
     "claude": (claude.fetch, 30),
     "codex": (codex.fetch, 30),
-    "grok": (grok.fetch, 10),
+    "grok": (grok.fetch, 60),
     "agy": (agy.fetch, agy.MIN_REFRESH_SECONDS),
     "freebuff": (freebuff.fetch, 60),
 }
@@ -23,7 +23,6 @@ PROVIDERS: dict[str, tuple[FetchFn, int]] = {
 
 OLD_READING_SECONDS = 15 * 60
 FAILURE_BACKOFF_SECONDS = 300  # the card asks every minute; a failing API or CLI is asked this often
-NO_BACKOFF = {"grok"}  # reads local files only
 
 
 def _now() -> datetime:
@@ -98,7 +97,7 @@ def fetch_all(
     for name in names:
         _, min_ttl = PROVIDERS[name]
         prev = cached.get(name)
-        failed = None if force or name in NO_BACKOFF else _recent_failure(failures.get(name))
+        failed = None if force else _recent_failure(failures.get(name))
         if failed is not None:
             results[name] = _with_fallback(failed, prev)
         elif (
