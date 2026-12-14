@@ -61,7 +61,10 @@ def _select(args: argparse.Namespace) -> int:
             if known:
                 config.select_place(known["key"])
             else:
-                config.remember_place(openmeteo.search_places(args.set_place, count=1)[0])
+                hits = openmeteo.search_places(args.set_place, count=1)
+                if not hits:
+                    raise LookupError(f"unknown place: {args.set_place}")
+                config.remember_place(hits[0])
         if args.set_service:
             config.save({"service": args.set_service})
     except config.ConfigError as exc:

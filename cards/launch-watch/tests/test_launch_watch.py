@@ -11,6 +11,7 @@ Run with::
 
 from __future__ import annotations
 
+import http.client
 import io
 import json
 import os
@@ -568,6 +569,107 @@ class GetLaunchesTests(CacheTestCase):
         rows, _ = source.read_cache()
         self.assertEqual(len(rows), len(self.launches))
         self.assertNotEqual(source.updated_label(), "")
+
+
+    def set_failed_at(self, seconds_ago: float) -> None:
+        when = datetime.now(timezone.utc) - timedelta(seconds=seconds_ago)
+        path = source.failure_path()
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        payload["failed_at"] = when.isoformat()
+        path.write_text(json.dumps(payload), encoding="utf-8")
+
+    def test_failed_attempt_is_not_retried_within_partial_retry(self):
+        failure = urllib.error.URLError("boom")
+        with mock.patch.object(source, "fetch_remote", side_effect=failure) as fetch:
+            for _ in range(5):  # the panel's 30 s polling
+                rows, stale, error = source.get_launches(limit=3)
+        fetch.assert_called_once()
+        self.assertEqual((rows, stale), ([], False))
+        self.assertIn("Request failed", error)
+
+    def test_failed_attempt_falls_back_to_cache_and_keeps_its_timestamp(self):
+        source.write_cache(self.launches)
+        self.set_fetched_at(datetime.now(timezone.utc) - timedelta(hours=5))
+        before = source.read_cache()[1]
+        with mock.patch.object(source, "fetch_remote", side_effect=urllib.error.URLError("boom")) as fetch:
+            source.get_launches(limit=3)
+            rows, stale, error = source.get_launches(limit=3)
+        fetch.assert_called_once()
+        self.assertEqual(len(rows), 3)
+        self.assertTrue(stale)
+        self.assertIn("Request failed", error)
+        self.assertEqual(source.read_cache()[1], before)  # cached launches are not touched
+
+    def test_network_is_tried_again_once_partial_retry_has_passed(self):
+        with mock.patch.object(source, "fetch_remote", side_effect=urllib.error.URLError("boom")):
+            source.get_launches(limit=3)
+        self.set_failed_at(source.PARTIAL_RETRY + 1)
+        with mock.patch.object(source, "fetch_remote", return_value=self.launches) as fetch:
+            rows, stale, error = source.get_launches(limit=3)
+        fetch.assert_called_once()
+        self.assertEqual((stale, error), (False, None))
+
+    def test_force_bypasses_a_recorded_failure(self):
+        with mock.patch.object(source, "fetch_remote", side_effect=urllib.error.URLError("boom")):
+            source.get_launches(limit=3)
+        with mock.patch.object(source, "fetch_remote", return_value=self.launches) as fetch:
+            source.get_launches(limit=3, force=True)
+        fetch.assert_called_once()
+
+    def test_a_successful_fetch_clears_the_recorded_failure(self):
+        with mock.patch.object(source, "fetch_remote", side_effect=urllib.error.URLError("boom")):
+            source.get_launches(limit=3)
+        self.assertTrue(source.failure_path().exists())
+        self.set_failed_at(source.PARTIAL_RETRY + 1)
+        with mock.patch.object(source, "fetch_remote", return_value=self.launches):
+            source.get_launches(limit=3)
+        self.assertFalse(source.failure_path().exists())
+
+    def test_empty_fetch_is_recorded_as_a_failed_attempt(self):
+        with mock.patch.object(source, "fetch_remote", return_value=[]) as fetch:
+            first = source.get_launches(limit=3)
+            second = source.get_launches(limit=3)
+        fetch.assert_called_once()
+        self.assertEqual(first[2], "No launches returned")
+        self.assertEqual(second[2], "No launches returned")
+
+    def test_failure_file_lives_in_the_cache_dir(self):
+        self.assertEqual(source.failure_path().parent, self.path.parent)
+
+    def _urlopen_reading(self, body):
+        """A urlopen stand-in whose response body is ``body`` (bytes, or an exception to raise on read)."""
+        resp = mock.MagicMock()
+        resp.__enter__.return_value = resp
+        if isinstance(body, Exception):
+            resp.read.side_effect = body
+        else:
+            resp.read.return_value = body
+        return mock.patch.object(source.urllib.request, "urlopen", return_value=resp)
+
+    def test_truncated_body_falls_back_to_the_cache(self):
+        source.write_cache(self.launches)
+        self.set_fetched_at(datetime.now(timezone.utc) - timedelta(hours=5))
+        truncated = http.client.IncompleteRead(b'{"results": [', 900)
+        with self._urlopen_reading(truncated):
+            rows, stale, error = source.get_launches(limit=3)
+        self.assertEqual(len(rows), 3)
+        self.assertTrue(stale)
+        self.assertIn("Request failed", error)
+
+    def test_truncated_body_without_a_cache_reports_instead_of_crashing(self):
+        with self._urlopen_reading(http.client.IncompleteRead(b"{", 10)):
+            rows, stale, error = source.get_launches(limit=3)
+        self.assertEqual((rows, stale), ([], False))
+        self.assertIn("Request failed", error)
+
+    def test_undecodable_bytes_fall_back_to_the_cache(self):
+        source.write_cache(self.launches)
+        self.set_fetched_at(datetime.now(timezone.utc) - timedelta(hours=5))
+        with self._urlopen_reading(b"\xff\xfe\xfd"):
+            rows, stale, error = source.get_launches(limit=3)
+        self.assertEqual(len(rows), 3)
+        self.assertTrue(stale)
+        self.assertIn("Request failed", error)
 
 
 class CliTests(CacheTestCase):

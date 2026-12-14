@@ -11,6 +11,7 @@ be generous: two hours by default.
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import urllib.error
@@ -33,6 +34,17 @@ USER_AGENT = "launch-watch/0.1 (+https://github.com/)"
 # How far ahead the card looks. Anything further out is usually still a
 # placeholder date, and the panel would just be noise.
 UPCOMING_HORIZON_DAYS = 14
+
+# Everything a fetch can raise for a network, body or decoding problem. A bad
+# or truncated response must fall back to the cache, not crash the panel.
+FETCH_ERRORS = (
+    urllib.error.URLError,
+    TimeoutError,
+    OSError,
+    json.JSONDecodeError,
+    http.client.HTTPException,
+    UnicodeDecodeError,
+)
 
 
 def cache_path() -> Path:
@@ -140,7 +152,7 @@ def fetch_remote(
     for url, depth in ((API_PREVIOUS, recent_limit), (API_UPCOMING, upcoming_limit)):
         try:
             batch = _fetch_endpoint(url, depth, timeout)
-        except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError) as exc:
+        except FETCH_ERRORS as exc:
             errors.append(exc)
             continue
         for launch in batch:
@@ -194,6 +206,44 @@ def read_cache() -> tuple[list[Launch], str | None]:
         except TypeError:
             continue
     return out, raw.get("fetched_at")
+
+
+def failure_path() -> Path:
+    """Where the last whole-fetch failure is recorded, beside the cache."""
+    return cache_path().with_name("failed_attempt.json")
+
+
+def write_failure(error: str) -> None:
+    """Remember a failed attempt so the panel's 30 s polling does not re-request."""
+    path = failure_path()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            json.dumps({"failed_at": datetime.now(timezone.utc).isoformat(), "error": error}),
+            encoding="utf-8",
+        )
+    except OSError:
+        pass
+
+
+def read_failure() -> tuple[float | None, str | None]:
+    """(seconds since the failed attempt, error) or (None, None) if there is none."""
+    try:
+        raw = json.loads(failure_path().read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None, None
+    failed_at = parse_iso(raw.get("failed_at") if isinstance(raw, dict) else None)
+    if failed_at is None:
+        return None, None
+    age = (datetime.now(timezone.utc) - failed_at).total_seconds()
+    return max(0.0, age), raw.get("error") or "Request failed"
+
+
+def clear_failure() -> None:
+    try:
+        failure_path().unlink(missing_ok=True)
+    except OSError:
+        pass
 
 
 def cached_error() -> str | None:
@@ -277,21 +327,35 @@ def get_launches(
     if not force and cached and age is not None and age <= ttl:
         return select(cached, limit), partial is not None, partial
 
+    # A failed attempt is not retried for PARTIAL_RETRY, so the panel's polling
+    # cannot exhaust the rate limit. Forcing a refresh still goes to the network.
+    if not force:
+        since_failure, failed_error = read_failure()
+        if since_failure is not None and since_failure < PARTIAL_RETRY:
+            if cached:
+                return select(cached, limit), True, failed_error
+            return [], False, failed_error
+
     errors: list[Exception] = []
     try:
         # Fetch deeper than we display so the cache keeps enough history to
         # keep the list filled for the whole two-hour TTL.
         fresh = fetch_remote(recent_limit=max(limit, 6), errors=errors)
-    except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError) as exc:
+    except FETCH_ERRORS as exc:
         error = _describe(exc)
+        write_failure(error)
         if cached:
             return select(cached, limit), True, error
         return [], False, error
 
     if not fresh:
+        message = "No launches returned"
+        write_failure(message)
         if cached:
-            return select(cached, limit), True, "No launches returned"
-        return [], False, "No launches returned"
+            return select(cached, limit), True, message
+        return [], False, message
+
+    clear_failure()
 
     error = _describe(errors[0]) if errors else None
     if error:

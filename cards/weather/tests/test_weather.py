@@ -473,6 +473,15 @@ class Cli(Isolated):
         search.assert_called_once()
         self.assertEqual(config.load()["place"], "ulaanbaatar")
 
+    def test_set_place_with_no_match_reports_the_input_not_an_index_error(self):
+        before = config.load()
+        with mock.patch.object(cli.openmeteo, "search_places", return_value=[]), \
+                mock.patch("builtins.print") as printed:
+            self.assertEqual(cli.main(["--set-place", "Atlantis"]), 1)
+        error = json.loads(printed.call_args[0][0])["error"]
+        self.assertEqual(error, "unknown place: Atlantis")
+        self.assertEqual(config.load(), before)  # nothing half-saved
+
     def test_set_place_id_reports_an_unknown_id(self):
         with mock.patch.object(cli.openmeteo, "place_by_id", side_effect=LookupError("unknown place id: 1")), \
                 mock.patch("builtins.print") as printed:
