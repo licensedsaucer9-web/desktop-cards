@@ -36,6 +36,13 @@ def failed(name: str, why: str = "boom") -> ProviderUsage:
     return ProviderUsage(provider=name, display_name=name.title(), error=why)
 
 
+def http_error(url: str, code: int, msg: str) -> urllib.error.HTTPError:
+    """An HTTPError whose body is already closed, so dropping it does not raise a ResourceWarning."""
+    error = urllib.error.HTTPError(url, code, msg, {}, io.BytesIO())
+    error.close()
+    return error
+
+
 class IsolatedCache(unittest.TestCase):
     def setUp(self) -> None:
         tmp = tempfile.TemporaryDirectory()
@@ -338,7 +345,7 @@ class ClaudeProviderTests(unittest.TestCase):
 
     def test_http_errors_and_network_errors_become_error_rows(self) -> None:
         self.credentials()
-        http = urllib.error.HTTPError("u", 429, "slow down", {}, io.BytesIO())
+        http = http_error("u", 429, "slow down")
         with mock.patch("urllib.request.urlopen", side_effect=http):
             self.assertEqual(claude.fetch().error, "HTTP 429 from Anthropic usage API")
         with mock.patch("urllib.request.urlopen", side_effect=urllib.error.URLError("down")):

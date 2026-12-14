@@ -11,6 +11,7 @@ Run with::
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import re
@@ -36,6 +37,13 @@ from launch_watch.models import (  # noqa: E402
 from launch_watch.render import OUTCOME_WIDTH, render_dashboard  # noqa: E402
 
 ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
+
+def http_error(url: str, code: int, msg: str) -> urllib.error.HTTPError:
+    """An HTTPError whose body is already closed, so dropping it does not raise a ResourceWarning."""
+    error = urllib.error.HTTPError(url, code, msg, {}, io.BytesIO())
+    error.close()
+    return error
+
 
 # 12:00 in Oslo on 11 December 2026 (UTC+1). The day-boundary and T+ cases pass
 # this as ``now``, so the tests cannot drift with the wall clock or the season.
@@ -503,7 +511,7 @@ class GetLaunchesTests(CacheTestCase):
 
     def test_rate_limit_falls_back_to_the_cache_and_marks_it_stale(self):
         source.write_cache(self.launches)
-        limited = urllib.error.HTTPError("url", 429, "Too Many Requests", None, None)
+        limited = http_error("url", 429, "Too Many Requests")
         with mock.patch.object(source, "fetch_remote", side_effect=limited):
             rows, stale, error = source.get_launches(limit=3, ttl=7200, force=True)
         self.assertEqual(len(rows), 3)
@@ -532,7 +540,7 @@ class GetLaunchesTests(CacheTestCase):
         upcoming = make_launch(id="next", minutes_from_now=600)
         source.write_cache([*self.launches, upcoming])
         self.set_fetched_at(datetime.now(timezone.utc) - timedelta(hours=5))
-        limited = urllib.error.HTTPError("url", 429, "Too Many Requests", None, None)
+        limited = http_error("url", 429, "Too Many Requests")
 
         def endpoint(url, limit, timeout):
             if url == source.API_UPCOMING:
