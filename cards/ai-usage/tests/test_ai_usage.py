@@ -26,6 +26,13 @@ from ai_usage.providers import agy, codex, fetch_all, freebuff, grok, grok_auth
 from ai_usage.render import render_dashboard
 
 
+def http_error(url: str, code: int, msg: str) -> urllib.error.HTTPError:
+    """An HTTPError whose body is already closed, so dropping it does not raise a ResourceWarning."""
+    error = urllib.error.HTTPError(url, code, msg, {}, io.BytesIO())
+    error.close()
+    return error
+
+
 class ModelsTests(unittest.TestCase):
     def test_format_reset_countdown_and_clock(self) -> None:
         now = datetime(2026, 12, 6, 10, 0, 0, tzinfo=timezone.utc)
@@ -156,7 +163,7 @@ class GrokLiveTests(GrokLoginCase):
     def test_request_failures_fall_back_to_the_log(self) -> None:
         url = "https://cli-chat-proxy.grok.com"
         for failure, reason in (
-            (urllib.error.HTTPError(url, 401, "expired", {}, io.BytesIO()), "HTTP 401"),
+            (http_error(url, 401, "expired"), "HTTP 401"),
             (urllib.error.URLError("down"), "URLError"),
             (TimeoutError(), "TimeoutError"),
             (ValueError(f"Invalid header value b'Bearer {FAKE_TOKEN}'"), "ValueError"),
@@ -244,14 +251,16 @@ class GrokRenewTests(GrokLoginCase):
 
     def billing(self, request, timeout):
         if request.get_header("Authorization").removeprefix("Bearer ") not in self.accepted:
-            raise urllib.error.HTTPError(request.full_url, 401, "no", {}, io.BytesIO())
+            raise http_error(request.full_url, 401, "no")
         response = mock.MagicMock()
         response.__enter__.return_value.read.return_value = json.dumps(GROK_LIVE_ANSWER).encode()
         return response
 
     def refuse(self, status: int = 400, code: str = "invalid_grant") -> None:
         body = io.BytesIO(json.dumps({"error": code, "error_description": "old-refresh"}).encode())
-        self.post.side_effect = urllib.error.HTTPError(grok_auth.TOKEN_URL, status, "no", {}, body)
+        failure = urllib.error.HTTPError(grok_auth.TOKEN_URL, status, "no", {}, body)
+        self.addCleanup(failure.close)  # the producer reads the body, so it is closed only afterwards
+        self.post.side_effect = failure
 
     def assert_left_alone(self, result: ProviderUsage, reason: str) -> None:
         self.assertEqual((result.source, result.stale, result.windows[0].used_pct), ("grok-log", True, 28.0))
@@ -470,7 +479,7 @@ class ProvidersTests(unittest.TestCase):
             (sessions / "rollout-1.jsonl").write_text(json.dumps(line), encoding="utf-8")
             os.utime(sessions / "rollout-1.jsonl", (1_700_000_000, 1_700_000_000))
             (Path(tmp) / "auth.json").write_text(json.dumps({"tokens": {"access_token": "t"}}), encoding="utf-8")
-            expired = urllib.error.HTTPError("u", 401, "expired", None, None)
+            expired = http_error("u", 401, "expired")
             with mock.patch.dict("os.environ", {"CODEX_HOME": tmp}), \
                     mock.patch("urllib.request.urlopen", side_effect=expired):
                 res = codex.fetch()
