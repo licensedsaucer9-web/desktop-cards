@@ -10,6 +10,7 @@ import "cards/weather"
 import "cards/ai-usage"
 import "cards/theme"
 import "cards/repos"
+import "cards/ai-activity"
 
 // The desktop cards, in two stacks at the bottom right, below the windows. A stack is one layer-shell surface with a
 // single ColumnLayout, so its cards stack by their own content height and can never overlap or leave gaps. Top to
@@ -149,6 +150,7 @@ ShellRoot {
             anchors.bottom: parent.bottom
             spacing: Theme.gap
 
+            AiActivityCard {}
             ReposCard { id: reposCard }
         }
     }
