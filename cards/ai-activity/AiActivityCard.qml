@@ -31,12 +31,6 @@ CardFrame {
         return value + (level === "inferred" ? "~" : "")
     }
 
-    function place(agent) {
-        if (agent.repo) return card.shown(agent.worktree ? agent.repo + ":" + agent.worktree : agent.repo, agent.evidence ? agent.evidence.repo : "unknown")
-        if (agent.cwd) return agent.cwd
-        return "?"
-    }
-
     function formatDuration(seconds) {
         if (seconds === null || seconds === undefined || isNaN(seconds)) return "?"
         var s = Math.max(0, Math.floor(seconds))
@@ -115,7 +109,7 @@ CardFrame {
                 font.pixelSize: Theme.fontBody
                 elide: Text.ElideRight
                 Layout.fillWidth: true
-                Layout.minimumWidth: 130
+                Layout.minimumWidth: 190
             }
             Text {
                 text: card.stateText(modelData.state)
@@ -124,14 +118,6 @@ CardFrame {
                 elide: Text.ElideRight
                 Layout.preferredWidth: 68
                 Layout.maximumWidth: 68
-            }
-            Text {
-                text: card.place(modelData)
-                color: Theme.fg(0.6)
-                font.pixelSize: Theme.fontMeta
-                elide: Text.ElideRight
-                Layout.preferredWidth: 56
-                Layout.maximumWidth: 56
             }
             Text {
                 text: card.timesText(modelData)
