@@ -45,14 +45,18 @@ def search_places(query: str, count: int = 8, timeout: float = 20.0) -> list[dic
         {"name": query, "count": count, "language": "en", "format": "json"}
     )
     payload = _get_json(f"{GEOCODE_URL}?{params}", timeout)
-    return [_place(hit) for hit in payload.get("results") or [] if hit.get("latitude") is not None]
+    return [
+        _place(hit)
+        for hit in payload.get("results") or []
+        if hit.get("latitude") is not None and hit.get("longitude") is not None
+    ]
 
 
 def place_by_id(place_id: int | str, timeout: float = 20.0) -> dict[str, Any]:
     """The place a search result identified by id, or LookupError."""
     params = urllib.parse.urlencode({"id": place_id, "language": "en", "format": "json"})
     hit = _get_json(f"{GEOCODE_ID_URL}?{params}", timeout)
-    if not isinstance(hit, dict) or hit.get("latitude") is None:
+    if not isinstance(hit, dict) or hit.get("latitude") is None or hit.get("longitude") is None:
         raise LookupError(f"unknown place id: {place_id}")
     return _place(hit)
 

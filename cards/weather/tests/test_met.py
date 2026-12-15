@@ -238,6 +238,15 @@ class Search(unittest.TestCase):
         with mock.patch.object(openmeteo, "_get_json", return_value={}):
             self.assertEqual(openmeteo.search_places("Atlantis"), [])
 
+    def test_hits_missing_a_coordinate_are_skipped(self):
+        # A hit without longitude must not raise KeyError (the CLI does not catch it).
+        import weather.openmeteo as openmeteo
+        no_longitude = {k: v for k, v in self.HIT.items() if k != "longitude"}
+        no_latitude = {k: v for k, v in self.HIT.items() if k != "latitude"}
+        with mock.patch.object(openmeteo, "_get_json", return_value={"results": [no_longitude, no_latitude, self.HIT]}):
+            hits = openmeteo.search_places("Ulan Bator")
+        self.assertEqual([hit["name"] for hit in hits], ["Ulaanbaatar"])
+
     def test_lookup_by_id(self):
         import weather.openmeteo as openmeteo
         with mock.patch.object(openmeteo, "_get_json", return_value=self.HIT):
@@ -250,6 +259,13 @@ class Search(unittest.TestCase):
         with mock.patch.object(openmeteo, "_get_json", return_value={}):
             with self.assertRaises(LookupError):
                 openmeteo.place_by_id(1)
+
+    def test_id_missing_longitude_raises(self):
+        import weather.openmeteo as openmeteo
+        hit = {k: v for k, v in self.HIT.items() if k != "longitude"}
+        with mock.patch.object(openmeteo, "_get_json", return_value=hit):
+            with self.assertRaises(LookupError):
+                openmeteo.place_by_id(2028462)
 
 
 class Daylight(unittest.TestCase):
