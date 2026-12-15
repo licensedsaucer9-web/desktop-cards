@@ -15,11 +15,11 @@ SAMPLE = {
     "agents": [
         {"platform": "example", "key": "one", "state": "working", "name": "Example", "model": "example-1", "agent": None,
          "parent": None, "repo": "example-repo", "worktree": None, "cwd": "~/example", "task": "Write the thing",
-         "elapsed": 720, "age": 4, "note": None,
+         "elapsed": 720, "duration_kind": "turn", "duration_label": "for", "age": 4, "note": None,
          "evidence": {"state": "observed", "model": "observed", "repo": "observed", "task": "inferred"}},
         {"platform": "example", "key": "two", "state": "finished", "name": "Example", "model": None, "agent": "helper",
          "parent": "one", "repo": None, "worktree": None, "cwd": "~/example", "task": "Check the thing",
-         "elapsed": 180, "age": 180, "note": None,
+         "elapsed": 180, "duration_kind": "session", "duration_label": "elapsed", "age": 180, "note": None,
          "evidence": {"state": "observed", "model": "unknown", "repo": "unknown", "task": "inferred"}},
     ],
 }

@@ -23,7 +23,8 @@ CardFrame {
 
     function hintText() {
         var n = card.countIn("working") + card.countIn("waiting")
-        return n > 0 ? n + " active" : ""
+        // The shortcut heads the hint, as on the other cards (e.g. "SUPER+ALT+R for the table").
+        return (n > 0 ? n + " active · " : "") + "SUPER+D for the live view"
     }
 
     function shown(value, level) {
@@ -44,7 +45,14 @@ CardFrame {
 
     function timesText(agent) {
         var parts = []
-        if (agent.elapsed !== null && agent.elapsed !== undefined) parts.push(card.formatDuration(agent.elapsed))
+        if (agent.elapsed !== null && agent.elapsed !== undefined) {
+            // duration_label says what elapsed measures: a turn ("took"/"for") or only the
+            // session's age ("elapsed"); fall back to the old state rule for older producers.
+            var label = agent.duration_label
+            if (label !== "took" && label !== "for" && label !== "elapsed")
+                label = agent.duration_kind === "session" ? "elapsed" : (agent.state === "finished" ? "took" : "for")
+            parts.push(label + " " + card.formatDuration(agent.elapsed))
+        }
         if (agent.age !== null && agent.age !== undefined) parts.push(agent.age < 60 ? "now" : card.formatDuration(agent.age) + " ago")
         return parts.length ? parts.join(" · ") : "?"
     }
@@ -125,8 +133,8 @@ CardFrame {
                 font.pixelSize: Theme.fontMeta
                 horizontalAlignment: Text.AlignRight
                 elide: Text.ElideRight
-                Layout.preferredWidth: 78
-                Layout.maximumWidth: 78
+                Layout.preferredWidth: 96
+                Layout.maximumWidth: 96
             }
         }
     }
