@@ -3,10 +3,10 @@ import QtQuick.Layouts
 import "../../common"
 
 // What each AI agent on this machine is doing (data: `ai-activity --json`, refreshed every 5 seconds).
+// One single-line row per agent, in the order the collector chose; finished rows are dimmed.
 CardFrame {
     id: card
 
-    property int maxRows: 8
     readonly property var agents: src.value && src.value.agents ? src.value.agents : []
 
     title: "AI activity"
@@ -22,13 +22,8 @@ CardFrame {
     }
 
     function hintText() {
-        var parts = []
-        var states = ["waiting", "working", "idle", "unknown"]
-        for (var i = 0; i < states.length; i++) {
-            var n = card.countIn(states[i])
-            if (n > 0) parts.push(n + " " + states[i])
-        }
-        return parts.join(" · ")
+        var n = card.countIn("working") + card.countIn("waiting")
+        return n > 0 ? n + " active" : ""
     }
 
     function shown(value, level) {
@@ -56,27 +51,22 @@ CardFrame {
     function timesText(agent) {
         var parts = []
         if (agent.elapsed !== null && agent.elapsed !== undefined) parts.push(card.formatDuration(agent.elapsed))
-        if (agent.age !== null && agent.age !== undefined) parts.push("active " + card.formatDuration(agent.age) + " ago")
+        if (agent.age !== null && agent.age !== undefined) parts.push(agent.age < 60 ? "now" : card.formatDuration(agent.age) + " ago")
         return parts.length ? parts.join(" · ") : "?"
     }
 
-    function doneText(agent) {
-        if (agent.age === null || agent.age === undefined) return "done ? ago"
-        return "done " + card.formatDuration(agent.age) + " ago"
-    }
-
-    function stateSymbol(state) {
-        if (state === "working") return "●"
-        if (state === "waiting") return "◆"
-        if (state === "idle") return "○"
-        if (state === "finished") return "✓"
-        return "?"
+    function stateText(state) {
+        if (state === "working") return "● Active"
+        if (state === "waiting") return "◆ Waiting"
+        if (state === "finished") return "✓ Finished"
+        if (state === "idle") return "○ Idle"
+        return "? Unknown"
     }
 
     function stateColor(state) {
         if (state === "working") return Theme.green
         if (state === "waiting") return Theme.yellow
-        if (state === "finished") return Theme.fg(0.35)
+        if (state === "finished") return Theme.foreground  // the whole row is dimmed already
         return Theme.fg(0.5)
     }
 
@@ -97,124 +87,61 @@ CardFrame {
 
     Text {
         visible: src.value !== null && card.agents.length === 0
-        text: "No agents running"
+        text: "No active agents"
         color: Theme.fg(0.6)
         font.pixelSize: Theme.fontBody
     }
 
     Repeater {
-        model: card.agents.slice(0, card.maxRows)
-        delegate: ColumnLayout {
+        model: card.agents
+        delegate: RowLayout {
             required property var modelData
             Layout.fillWidth: true
-            spacing: 1
+            spacing: 6
             opacity: modelData.state === "finished" ? 0.65 : 1.0
 
-            RowLayout {
-                visible: modelData.state !== "finished"
-                Layout.fillWidth: true
-                Layout.leftMargin: modelData.nested ? Theme.pad : 0
-                spacing: 6
-
-                Text {
-                    text: card.stateSymbol(modelData.state)
-                    color: card.stateColor(modelData.state)
-                    font.pixelSize: Theme.fontBody
-                }
-                Text {
-                    text: modelData.platform || "?"
-                    color: Theme.accent
-                    font.pixelSize: Theme.fontBody
-                    font.bold: true
-                    elide: Text.ElideRight
-                }
-                Text {
-                    text: card.shown(modelData.model, modelData.evidence ? modelData.evidence.model : "unknown")
-                    color: Theme.fg(0.75)
-                    font.pixelSize: Theme.fontBody
-                    elide: Text.ElideRight
-                }
-                Item { Layout.fillWidth: true }
-                Text {
-                    text: card.place(modelData)
-                    color: Theme.fg(0.6)
-                    font.pixelSize: Theme.fontMeta
-                    elide: Text.ElideRight
-                    Layout.maximumWidth: 150
-                }
+            Text {
+                text: modelData.name || "?"
+                color: Theme.accent
+                font.pixelSize: Theme.fontBody
+                font.bold: true
+                elide: Text.ElideRight
+                Layout.preferredWidth: 54
+                Layout.maximumWidth: 54
             }
-
-            RowLayout {
-                visible: modelData.state !== "finished"
+            Text {
+                text: card.shown(modelData.task, modelData.evidence ? modelData.evidence.task : "unknown")
+                color: Theme.fg(0.6)
+                font.pixelSize: Theme.fontBody
+                elide: Text.ElideRight
                 Layout.fillWidth: true
-                Layout.leftMargin: modelData.nested ? Theme.pad : 0
-                spacing: 6
-
-                Text {
-                    text: card.shown(modelData.task, modelData.evidence ? modelData.evidence.task : "unknown")
-                    color: Theme.fg(0.6)
-                    font.pixelSize: Theme.fontBody
-                    elide: Text.ElideRight
-                    Layout.fillWidth: true
-                }
-                Text {
-                    text: card.timesText(modelData)
-                    color: Theme.fg(0.5)
-                    font.pixelSize: Theme.fontMeta
-                }
+                Layout.minimumWidth: 130
             }
-
-            RowLayout {
-                visible: modelData.state === "finished"
-                Layout.fillWidth: true
-                Layout.leftMargin: modelData.nested ? Theme.pad : 0
-                spacing: 6
-
-                Text {
-                    text: card.stateSymbol(modelData.state)
-                    color: card.stateColor(modelData.state)
-                    font.pixelSize: Theme.fontBody
-                }
-                Text {
-                    text: modelData.platform || "?"
-                    color: Theme.accent
-                    font.pixelSize: Theme.fontBody
-                    font.bold: true
-                    elide: Text.ElideRight
-                }
-                Text {
-                    text: card.shown(modelData.model, modelData.evidence ? modelData.evidence.model : "unknown")
-                    color: Theme.fg(0.75)
-                    font.pixelSize: Theme.fontBody
-                    elide: Text.ElideRight
-                }
-                Text {
-                    text: card.shown(modelData.task, modelData.evidence ? modelData.evidence.task : "unknown")
-                    color: Theme.fg(0.6)
-                    font.pixelSize: Theme.fontBody
-                    elide: Text.ElideRight
-                    Layout.fillWidth: true
-                }
-                Text {
-                    text: card.place(modelData)
-                    color: Theme.fg(0.6)
-                    font.pixelSize: Theme.fontMeta
-                    elide: Text.ElideRight
-                    Layout.maximumWidth: 110
-                }
-                Text {
-                    text: card.doneText(modelData)
-                    color: Theme.fg(0.5)
-                    font.pixelSize: Theme.fontMeta
-                }
+            Text {
+                text: card.stateText(modelData.state)
+                color: card.stateColor(modelData.state)
+                font.pixelSize: Theme.fontBody
+                elide: Text.ElideRight
+                Layout.preferredWidth: 68
+                Layout.maximumWidth: 68
+            }
+            Text {
+                text: card.place(modelData)
+                color: Theme.fg(0.6)
+                font.pixelSize: Theme.fontMeta
+                elide: Text.ElideRight
+                Layout.preferredWidth: 56
+                Layout.maximumWidth: 56
+            }
+            Text {
+                text: card.timesText(modelData)
+                color: Theme.fg(0.5)
+                font.pixelSize: Theme.fontMeta
+                horizontalAlignment: Text.AlignRight
+                elide: Text.ElideRight
+                Layout.preferredWidth: 78
+                Layout.maximumWidth: 78
             }
         }
-    }
-
-    Text {
-        visible: card.agents.length > card.maxRows
-        text: "+" + (card.agents.length - card.maxRows) + " more"
-        color: Theme.fg(0.5)
-        font.pixelSize: Theme.fontMeta
     }
 }
