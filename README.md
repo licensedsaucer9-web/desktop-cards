@@ -97,7 +97,8 @@ recreated by `~/.local/share/omarchy-dark-themes/ensure.sh`, which installs only
   line a manual cycle would leave the old deadline in place.
 - `~/.config/hypr/bindings.lua` is not versioned either, so the desktop shortcuts it carries live only on this
   machine: `SUPER + U` (peek the stack), `SUPER + SHIFT + U` (tuitype), `SUPER + ALT + W` (weather options),
-  `SUPER + ALT + R` (repo table) and `SUPER + ALT + T` below. The file is otherwise a set of one-line `o.bind(...)` calls to copy back after a rebuild.
+  `SUPER + ALT + R` (repo table), `SUPER + D` (the AI activity dashboard in a terminal, from the ai-activity-dashboard
+  repo) and `SUPER + ALT + T` below. The file is otherwise a set of one-line `o.bind(...)` calls to copy back after a rebuild.
 - `~/.config/hypr/bindings.lua` binds `SUPER + ALT + T` to
   `systemctl --user start --no-block omarchy-theme-rotate.service`. Because the shortcut starts the service, the
   script sees `INVOCATION_ID` set and cannot distinguish a keypress from a scheduled run — hence the unconditional
