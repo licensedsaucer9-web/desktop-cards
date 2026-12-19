@@ -19,7 +19,7 @@ Singleton {
 
     // Shared measurements (cards must not invent their own, or the stack no longer looks like one).
     readonly property int width: 440
-    readonly property int margin: 24      // distance of the stack from the screen edge
+    readonly property int margin: 24      // distance of the cards from the edge of the free area
     readonly property int gap: 20         // between cards
     readonly property int pad: 12         // inside a card
     readonly property int radius: 12

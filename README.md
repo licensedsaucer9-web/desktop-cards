@@ -29,11 +29,11 @@ live in `common/Theme.qml`, so a card cannot drift from the others.
 
 ```
 shell.qml            the window and the card order per column; IPC target "cards"
-common/              layout/CardColumns.qml (placement and overflow, tests/), Theme.qml (palette + measurements), CardFrame.qml (frame, header, "source" bottom
-                     left, "updated" line bottom right), JsonSource.qml (runs a command that prints JSON,
-                     on a timer), qml_contract.py
+common/              layout/CardColumns.qml (placement and overflow, tests/), Theme.qml (palette +
+                     measurements), CardFrame.qml (frame, header, "source" bottom left, "updated" line bottom
+                     right), JsonSource.qml (runs a command that prints JSON, on a timer), qml_contract.py
 cards/<name>/        <Name>Card.qml, the producer (Python package) if the card has one, tests/
-test.sh              every card's tests the same way, then qmllint
+test.sh              every card's tests the same way, then qmllint and the column layout tests
 ```
 
 ## Adding a card
@@ -43,7 +43,8 @@ test.sh              every card's tests the same way, then qmllint
 2. A producer that prints JSON (`--json`), with unit tests in `cards/<name>/tests/`.
 3. A `tests/test_contract.py` that runs `qml_contract.qml_reads(...)` against the producer's real output (copy one
    of the existing ones): the QML may only read fields the JSON has.
-4. Add the card to `shell.qml` (`import "cards/<name>"` and one line in `CardColumns`, plus its id in one of the `groups` lists).
+4. Add the card to `shell.qml` (`import "cards/<name>"` and one line in `CardColumns`, plus its id in one of the
+   `groups` lists).
 
 ## Requirements
 
@@ -146,8 +147,8 @@ producer but does not get round the 15 minutes.
 
 Per card: the producer's unit tests (network and the desktop are never touched) and a contract test that the card's
 QML only reads fields its producer prints. Then `qmllint` over all QML (syntax and binding errors; the style checks
-that flag every Quickshell type are off), then the column layout tests in `common/layout/tests` (`qmltestrunner`). The tuitype contract test needs the tuitype repo (`TUITYPE_REPO`, default
-`~/src/tuitype`) and is skipped without it. The QML itself cannot be rendered in a test: check a change live with a
+that flag every Quickshell type are off), then the column layout tests in `common/layout/tests` (`qmltestrunner`).
+The tuitype contract test needs the tuitype repo (`TUITYPE_REPO`, default `~/src/tuitype`) and is skipped without it. The QML itself cannot be rendered in a test: check a change live with a
 peek and a screenshot.
 
 The layout is live-reloaded by Quickshell when a file changes, so avoid switching branches in the checkout the
