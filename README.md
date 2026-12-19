@@ -1,7 +1,7 @@
 # desktop-cards
 
-Small status cards for the Omarchy (Hyprland + Quickshell) desktop, in two stacks at the bottom right, below your
-windows. Hold SUPER+U to peek: both stacks rise above the windows and turn opaque. Double-tap SUPER+U to hide them,
+Small status cards for the Omarchy (Hyprland + Quickshell) desktop, in columns at the bottom right, below your
+windows. Hold SUPER+U to peek: the cards rise above the windows and turn opaque. Double-tap SUPER+U to hide them,
 and again to show them: the second tap of that double-tap peeks, so they flash up and stay up while you hold the key
 (they keep running and refreshing while hidden; the state is not kept across a restart).
 
@@ -12,22 +12,24 @@ and again to show them: the second tap of that double-tap peeks, so they flash u
 | `cards/launch-watch` | upcoming rocket launches, Oslo time | `python3 -m launch_watch --json` (Launch Library 2, cached) |
 | `cards/weather` | current conditions and a five-day strip, with options | `python3 -m weather --json` (yr.no / MET Norway by default, Open-Meteo alternative, no API key; cached per each service's terms, backing off after a failure; `SUPER + ALT + W` for options, where Automatic — opt-in — follows this connection's IP via ipwho.is) |
 | `cards/ai-usage` | remaining plan quota per AI provider (Claude, Codex, Grok, AGY, Freebuff) | `python3 -m ai_usage --json` |
-| `cards/repos` (second stack) | how many GitHub repositories are synced, working and stale; `SUPER + ALT + R` for the full table | `python3 -m repos --json` (`gh api graphql`, cached 15 minutes, plus a read-only look at `~/src`) |
+| `cards/repos` (second column) | how many GitHub repositories are synced, working and stale; `SUPER + ALT + R` for the full table | `python3 -m repos --json` (`gh api graphql`, cached 15 minutes, plus a read-only look at `~/src`) |
 
-## Two stacks, no hardcoded spacing
+## Columns, no hardcoded spacing
 
-`shell.qml` has one layer-shell window per stack, each a single `ColumnLayout`. Each card is a `CardFrame` whose
-height comes from its content, so the cards stack by what they contain: a card that grows pushes the others up, a
-card that is hidden (`visible: false`) closes the gap, nothing can overlap and no offsets are tuned by hand. The
-second stack has the same width and gap, sits one gap to the left of the first and is bottom-aligned with it; both
-follow the same peek and hide state. It exists because the first stack fills the screen's height. (The repos card is
-never hidden, as a stack with no visible card would have no height.) The shared measurements (width, margins, gap,
-padding, fonts) and the palette (read from the Omarchy theme) live in `common/Theme.qml`, so a card cannot drift
-from the others.
+`shell.qml` has one layer-shell window, as tall as the screen minus the bar and the margins, holding one
+`CardColumns`. Each card is a `CardFrame` whose height comes from its content, so the cards stack by what they
+contain: a card that grows pushes the others up, a card that is hidden (`visible: false`) closes the gap, nothing can
+overlap and no offsets are tuned by hand.
+
+Cards are listed per preferred column: theme, tuitype, launch-watch, weather and ai-usage on the right, ai-activity
+and repos to their left, both bottom-aligned. When a column's cards do not fit the height, the topmost ones move to
+the top of the next column to the left, and more columns are added if needed. A card moves back when there is room
+again. The shared measurements (width, margins, gap, padding, fonts) and the palette (read from the Omarchy theme)
+live in `common/Theme.qml`, so a card cannot drift from the others.
 
 ```
-shell.qml            stack 1: theme, tuitype, launch-watch, weather, ai-usage; stack 2: repos; IPC target "cards"
-common/              Theme.qml (palette + measurements), CardFrame.qml (frame, header, "source" bottom
+shell.qml            the window and the card order per column; IPC target "cards"
+common/              layout/CardColumns.qml (placement and overflow, tests/), Theme.qml (palette + measurements), CardFrame.qml (frame, header, "source" bottom
                      left, "updated" line bottom right), JsonSource.qml (runs a command that prints JSON,
                      on a timer), qml_contract.py
 cards/<name>/        <Name>Card.qml, the producer (Python package) if the card has one, tests/
@@ -41,7 +43,7 @@ test.sh              every card's tests the same way, then qmllint
 2. A producer that prints JSON (`--json`), with unit tests in `cards/<name>/tests/`.
 3. A `tests/test_contract.py` that runs `qml_contract.qml_reads(...)` against the producer's real output (copy one
    of the existing ones): the QML may only read fields the JSON has.
-4. Add the card to `shell.qml` (`import "cards/<name>"` and one line in a stack's `ColumnLayout`).
+4. Add the card to `shell.qml` (`import "cards/<name>"` and one line in `CardColumns`, plus its id in one of the `groups` lists).
 
 ## Requirements
 
@@ -144,7 +146,7 @@ producer but does not get round the 15 minutes.
 
 Per card: the producer's unit tests (network and the desktop are never touched) and a contract test that the card's
 QML only reads fields its producer prints. Then `qmllint` over all QML (syntax and binding errors; the style checks
-that flag every Quickshell type are off). The tuitype contract test needs the tuitype repo (`TUITYPE_REPO`, default
+that flag every Quickshell type are off), then the column layout tests in `common/layout/tests` (`qmltestrunner`). The tuitype contract test needs the tuitype repo (`TUITYPE_REPO`, default
 `~/src/tuitype`) and is skipped without it. The QML itself cannot be rendered in a test: check a change live with a
 peek and a screenshot.
 

@@ -19,7 +19,7 @@ CardFrame {
     title: "Repos"
     hint: "SUPER+ALT+R for the table"
     source: card.info ? "GitHub · " + card.info.total + " repos" : ""
-    // Never hidden: an invisible only card would leave its stack without any height.
+    // Never hidden: the card stays up with its "loading…" line or error.
     updated: card.info ? "updated " + card.info.updated : (card.failure !== "" ? "unavailable" : "")
 
     JsonSource {

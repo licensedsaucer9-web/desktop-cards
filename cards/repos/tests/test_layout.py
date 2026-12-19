@@ -1,17 +1,10 @@
-"""The two stacks must sit side by side: computed from shell.qml's margins and Theme.qml's measurements."""
+"""The one card surface in shell.qml: where it is anchored and which cards it holds."""
 
 import re
 import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
-SCREEN_W, SCREEN_H = 1920, 1080
-
-
-def theme_ints():
-    qml = (ROOT / "common" / "Theme.qml").read_text()
-    return {name: int(value) for name, value in re.findall(r"readonly property int (\w+): (\d+)", qml)}
-
 
 def braced(text, opener):
     """The body of every `opener {...}` block, matched brace by brace."""
@@ -25,49 +18,35 @@ def braced(text, opener):
     return bodies
 
 
-class Stacks(unittest.TestCase):
+class Columns(unittest.TestCase):
+    """Where the cards land inside the surface is covered by common/layout/tests (qmltestrunner)."""
+
     def setUp(self):
-        self.theme = theme_ints()
         qml = re.sub(r"//.*", "", (ROOT / "shell.qml").read_text())
-        self.windows = braced(qml, "PanelWindow")
-        self.assertEqual(len(self.windows), 2, "one surface per stack")
+        windows = braced(qml, "PanelWindow")
+        self.assertEqual(len(windows), 1, "one surface holds every column")
+        self.window = windows[0]
 
-    def value(self, expression):
-        """An int from a sum such as `Theme.margin + Theme.width`; anything else fails the test."""
-        total = 0
-        for term in expression.split("+"):
-            name = re.fullmatch(r"\s*Theme\.(\w+)\s*", term)
-            self.assertIsNotNone(name, "not a sum of Theme values: " + expression)
-            total += self.theme[name.group(1)]
-        return total
+    def test_surface_spans_the_free_height_in_the_bottom_right_corner(self):
+        anchors = braced(self.window, "anchors")[0]
+        self.assertEqual(sorted(re.findall(r"(\w+): true", anchors)), ["bottom", "right", "top"])
+        margins = dict(re.findall(r"(\w+): (.+)", braced(self.window, "margins")[0]))
+        self.assertEqual(margins, {side: "Theme.margin" for side in ("top", "bottom", "right")})
+        self.assertIn("implicitWidth: board.usedWidth", self.window)
 
-    def rect(self, window):
-        """(left, right, bottom) on the screen. The surface ignores exclusive zones, so margins count from the edge."""
-        anchors = braced(window, "anchors")[0]
-        self.assertEqual(sorted(re.findall(r"(\w+): true", anchors)), ["bottom", "right"])
-        self.assertIn("exclusionMode: ExclusionMode.Ignore", window)
-        margins = dict(re.findall(r"(\w+): (.+)", braced(window, "margins")[0]))
-        self.assertEqual(sorted(margins), ["bottom", "right"])
-        width = self.value(re.search(r"implicitWidth: (.+)", window).group(1))
-        right = SCREEN_W - self.value(margins["right"])
-        return right - width, right, SCREEN_H - self.value(margins["bottom"])
+    def test_surface_avoids_the_bar_without_reserving_space(self):
+        self.assertIn("exclusionMode: ExclusionMode.Normal", self.window)
+        self.assertIn("exclusiveZone: 0", self.window)
 
-    def test_first_stack_stays_in_the_corner(self):
-        margin, width = self.theme["margin"], self.theme["width"]
-        self.assertEqual(self.rect(self.windows[0]),
-                         (SCREEN_W - margin - width, SCREEN_W - margin, SCREEN_H - margin))
-
-    def test_second_stack_is_left_of_the_first_and_bottom_aligned(self):
-        first, second = (self.rect(window) for window in self.windows)
-        self.assertEqual(second[1] + self.theme["gap"], first[0])
-        self.assertEqual(second[1] - second[0], first[1] - first[0])
-        self.assertEqual(second[2], first[2])
-
-    def test_stacks_space_their_cards_alike_and_grow_upwards(self):
-        for window in self.windows:
-            layout = braced(window, "ColumnLayout")[0]
-            self.assertIn("spacing: Theme.gap", layout)
-            self.assertIn("anchors.bottom: parent.bottom", layout)
+    def test_every_card_is_in_exactly_one_group(self):
+        board = braced(self.window, "CardColumns")[0]
+        self.assertIn("columnWidth: Theme.width", board)
+        self.assertIn("gap: Theme.gap", board)
+        ids = re.findall(r"\w+Card \{ id: (\w+) \}", board)
+        groups = re.search(r"groups: \[(.+)\]\n", board).group(1)
+        self.assertEqual(sorted(re.findall(r"\w+", groups)), sorted(ids))
+        self.assertEqual(len(ids), len(re.findall(r"\w+Card\b(?=\s*\{)", board)))
+        self.assertTrue(groups.endswith("[activityCard, reposCard]"), "repos stays at the bottom of the second column")
 
 
 if __name__ == "__main__":

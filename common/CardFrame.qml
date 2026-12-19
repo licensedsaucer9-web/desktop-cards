@@ -4,7 +4,7 @@ import QtQuick.Layouts
 // The frame every card is built in: background, border, header (title left, hint right), body, and the
 // footer with the optional source at the bottom left and the update line at the bottom right. A card puts its
 // content inside and sets title/hint/source/updated.
-// The height comes from the content (implicitHeight), so the stack in shell.qml can never overlap or leave gaps;
+// The height comes from the content (implicitHeight), so the columns in shell.qml can never overlap or leave gaps;
 // a card with nothing to show sets visible: false and the others close up.
 Rectangle {
     id: frame

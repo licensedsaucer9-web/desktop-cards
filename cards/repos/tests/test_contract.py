@@ -56,11 +56,11 @@ class Payload(unittest.TestCase):
 
 
 class Surfaces(unittest.TestCase):
-    def test_both_stacks_are_click_through_and_follow_peek_and_hide(self):
+    def test_the_cards_are_click_through_and_follow_peek_and_hide(self):
         shell = (ROOT / "shell.qml").read_text(encoding="utf-8")
         for line in ("mask: Region {}", "keyboardFocus: WlrKeyboardFocus.None",
                      "layer: Theme.peeking ? WlrLayer.Overlay : WlrLayer.Bottom", "visible: !Theme.hidden"):
-            self.assertEqual(shell.count(line), 2, line)
+            self.assertEqual(shell.count(line), 1, line)
 
     def test_the_table_takes_the_keyboard_only_while_open_and_closes_on_escape(self):
         panel = (CARD / "ReposPanel.qml").read_text(encoding="utf-8")

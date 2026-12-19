@@ -1,9 +1,9 @@
 import QtQuick
-import QtQuick.Layouts
 import Quickshell
 import Quickshell.Io
 import Quickshell.Wayland
 import "common"
+import "common/layout"
 import "cards/tuitype"
 import "cards/launch-watch"
 import "cards/weather"
@@ -12,10 +12,11 @@ import "cards/theme"
 import "cards/repos"
 import "cards/ai-activity"
 
-// The desktop cards, in two stacks at the bottom right, below the windows. A stack is one layer-shell surface with a
-// single ColumnLayout, so its cards stack by their own content height and can never overlap or leave gaps. Top to
-// bottom: theme, tuitype, launch-watch, weather, ai-usage; the second stack, to its left: repos.
-// SUPER+U peeks (raises both stacks above the windows); a double-tap hides or shows them:
+// The desktop cards, in columns at the bottom right, below the windows. They share one layer-shell surface, and
+// CardColumns places them by their own content height, so they never overlap. Top to bottom, the right column holds
+// theme, tuitype, launch-watch, weather, ai-usage and the one to its left ai-activity, repos; cards that do not fit
+// the screen's height move on to the next column.
+// SUPER+U peeks (raises the cards above the windows); a double-tap hides or shows them:
 //   qs -p <this directory> ipc call cards peek|unpeek|toggle|hide|show
 // SUPER+ALT+W opens the weather options panel; the same surface answers to:
 //   qs -p <this directory> ipc call cards options|closeOptions
@@ -87,70 +88,44 @@ ShellRoot {
         }
     }
 
+    // One surface as tall as the screen's free area (bars excluded), anchored bottom right. CardColumns stacks the
+    // cards in it and moves what does not fit to the next column, so the width follows the number of columns.
     PanelWindow {
         anchors {
+            top: true
             bottom: true
             right: true
         }
         margins {
+            top: Theme.margin
             bottom: Theme.margin
             right: Theme.margin
         }
-        implicitWidth: Theme.width
-        implicitHeight: stack.implicitHeight
+        implicitWidth: board.usedWidth
         color: "transparent"
         visible: !Theme.hidden
 
         WlrLayershell.namespace: "desktop-cards"
         WlrLayershell.layer: Theme.peeking ? WlrLayer.Overlay : WlrLayer.Bottom
-        WlrLayershell.exclusionMode: ExclusionMode.Ignore
+        // Keeps clear of the bar's reserved space without reserving any itself.
+        WlrLayershell.exclusionMode: ExclusionMode.Normal
         WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
+        exclusiveZone: 0
         mask: Region {}
 
-        ColumnLayout {
-            id: stack
-            anchors.left: parent.left
-            anchors.right: parent.right
-            anchors.bottom: parent.bottom
-            spacing: Theme.gap
+        CardColumns {
+            id: board
+            anchors.fill: parent
+            columnWidth: Theme.width
+            gap: Theme.gap
+            groups: [[themeCard, tuitypeCard, launchCard, weatherCard, usageCard], [activityCard, reposCard]]
 
-            ThemeCard {}
-            TuitypeCard {}
-            LaunchWatchCard {}
+            ThemeCard { id: themeCard }
+            TuitypeCard { id: tuitypeCard }
+            LaunchWatchCard { id: launchCard }
             WeatherCard { id: weatherCard }
-            AiUsageCard {}
-        }
-    }
-
-    // The second stack: same width and spacing, left of the first and bottom-aligned with it.
-    PanelWindow {
-        anchors {
-            bottom: true
-            right: true
-        }
-        margins {
-            bottom: Theme.margin
-            right: Theme.margin + Theme.width + Theme.gap
-        }
-        implicitWidth: Theme.width
-        implicitHeight: secondStack.implicitHeight
-        color: "transparent"
-        visible: !Theme.hidden
-
-        WlrLayershell.namespace: "desktop-cards"
-        WlrLayershell.layer: Theme.peeking ? WlrLayer.Overlay : WlrLayer.Bottom
-        WlrLayershell.exclusionMode: ExclusionMode.Ignore
-        WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
-        mask: Region {}
-
-        ColumnLayout {
-            id: secondStack
-            anchors.left: parent.left
-            anchors.right: parent.right
-            anchors.bottom: parent.bottom
-            spacing: Theme.gap
-
-            AiActivityCard {}
+            AiUsageCard { id: usageCard }
+            AiActivityCard { id: activityCard }
             ReposCard { id: reposCard }
         }
     }
