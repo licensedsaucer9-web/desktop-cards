@@ -11,11 +11,12 @@ import "cards/ai-usage"
 import "cards/theme"
 import "cards/repos"
 import "cards/ai-activity"
+import "cards/system-health"
 
 // The desktop cards, in columns at the bottom right, below the windows. They share one layer-shell surface, and
 // CardColumns places them by their own content height, so they never overlap. Top to bottom, the right column holds
-// theme, tuitype, launch-watch, weather, ai-usage and the one to its left ai-activity, repos; cards that do not fit
-// the screen's height move on to the next column.
+// theme, tuitype, launch-watch, weather, system-health, ai-usage and the one to its left ai-activity, repos; cards
+// that do not fit the screen's height move on to the next column.
 // SUPER+U peeks (raises the cards above the windows); a double-tap hides or shows them:
 //   qs -p <this directory> ipc call cards peek|unpeek|toggle|hide|show
 // SUPER+ALT+W opens the weather options panel; the same surface answers to:
@@ -118,12 +119,13 @@ ShellRoot {
             anchors.fill: parent
             columnWidth: Theme.width
             gap: Theme.gap
-            groups: [[themeCard, tuitypeCard, launchCard, weatherCard, usageCard], [activityCard, reposCard]]
+            groups: [[themeCard, tuitypeCard, launchCard, weatherCard, healthCard, usageCard], [activityCard, reposCard]]
 
             ThemeCard { id: themeCard }
             TuitypeCard { id: tuitypeCard }
             LaunchWatchCard { id: launchCard }
             WeatherCard { id: weatherCard }
+            SystemHealthCard { id: healthCard }
             AiUsageCard { id: usageCard }
             AiActivityCard { id: activityCard }
             ReposCard { id: reposCard }

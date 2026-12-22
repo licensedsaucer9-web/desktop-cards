@@ -1,0 +1,9 @@
+[project]
+name = "system-health"
+version = "0.1.0"
+description = "Temperatures, GPU fan and power, RAM and swap for desktop-cards"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.scripts]
+system-health = "system_health.cli:main"

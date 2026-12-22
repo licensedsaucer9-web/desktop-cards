@@ -11,6 +11,7 @@ and again to show them: the second tap of that double-tap peeks, so they flash u
 | `cards/tuitype` | current book, progress, last speed, sync state | `tuitype status --json` (the [tuitype](https://github.com/licensedsaucer9-web/tuitype) repo; SUPER+SHIFT+U brings its typing window forward) |
 | `cards/launch-watch` | upcoming rocket launches, Oslo time | `python3 -m launch_watch --json` (Launch Library 2, cached) |
 | `cards/weather` | current conditions and a five-day strip, with options | `python3 -m weather --json` (yr.no / MET Norway by default, Open-Meteo alternative, no API key; cached per each service's terms, backing off after a failure; `SUPER + ALT + W` for options, where Automatic — opt-in — follows this connection's IP via ipwho.is) |
+| `cards/system-health` | GPU temperature, fan, power and VRAM, CPU and NVMe temperature, RAM and swap; yellow or red above a threshold | `python3 -m system_health --json` (`nvidia-smi`, sysfs and `/proc`, every 10 seconds) |
 | `cards/ai-usage` | remaining plan quota per AI provider (Claude, Codex, Grok, AGY, Freebuff) | `python3 -m ai_usage --json` |
 | `cards/repos` (second column) | how many GitHub repositories are synced, working and stale; `SUPER + ALT + R` for the full table | `python3 -m repos --json` (`gh api graphql`, cached 15 minutes, plus a read-only look at `~/src`) |
 
@@ -21,8 +22,8 @@ and again to show them: the second tap of that double-tap peeks, so they flash u
 contain: a card that grows pushes the others up, a card that is hidden (`visible: false`) closes the gap, nothing can
 overlap and no offsets are tuned by hand.
 
-Cards are listed per preferred column: theme, tuitype, launch-watch, weather and ai-usage on the right, ai-activity
-and repos to their left, both bottom-aligned. When a column's cards do not fit the height, the topmost ones move to
+Cards are listed per preferred column: theme, tuitype, launch-watch, weather, system-health and ai-usage on the right,
+ai-activity and repos to their left, both bottom-aligned. When a column's cards do not fit the height, the topmost ones move to
 the top of the next column to the left, and more columns are added if needed. A card moves back when there is room
 again. The shared measurements (width, margins, gap, padding, fonts) and the palette (read from the Omarchy theme)
 live in `common/Theme.qml`, so a card cannot drift from the others.
@@ -62,6 +63,7 @@ them at run time, so after upgrading one, run `./test.sh` and check the cards wi
 | `gh` (package `github-cli`), logged in | 2.106.0 | repos card |
 | `tuitype` checkout at `~/src/tuitype` (or `TUITYPE_REPO`) | 0.1.0, commit `de21ef5` | tuitype card and its contract test; run from source with `python3 -m tuitype`, so no `tuitype` command on `PATH` is needed |
 | `agy` (Antigravity CLI), logged in | 1.5.30 | the AGY row of the AI usage card; found on `PATH`, in mise's `antigravity-cli` install or in `~/.local/bin` |
+| `nvidia-smi` (package `nvidia-utils`) | 620.85.02 | the GPU rows of the system health card, hidden without it |
 | `secret-tool` (package `libsecret`) | 0.21.8.2 | the Freebuff row, only when its token is kept in the desktop keyring |
 
 The Claude, Codex and Grok rows need no command from those tools at run time: they read the login and session files
@@ -138,6 +140,35 @@ last answered. The GitHub half is one `gh api graphql` query (needs a logged-in 
 `~/.cache/repos-card/cache.json`. After a failure nothing is retried for 15 minutes; the last good answer is shown
 meanwhile with its age ("GitHub figures 2 h old"), or the error if there is none yet. Opening the table re-runs the
 producer but does not get round the 15 minutes.
+
+## System health card
+
+Refreshed every 10 seconds. RAM in use is the total minus what the kernel calls available, so file caches do not count
+as used. The CPU figure is the processor package, the NVMe one the hottest drive, and swap covers every swap device
+(zram included). A graphics card that does not report its fan just shows no fan figure; processor and case fans are
+not shown.
+
+A reading above `warn` turns yellow, above `critical` red. To change that, put only the values that differ from these
+defaults in `~/.config/desktop-cards/system-health.json`; `null` switches a step off. The next refresh picks it up, and
+the card names any entry it had to ignore.
+
+```json
+{
+  "gpu_temp":  { "warn": 80, "critical": 90 },
+  "gpu_power": { "warn": 95, "critical": null },
+  "vram":      { "warn": 90, "critical": 97 },
+  "cpu_temp":  { "warn": 85, "critical": 95 },
+  "nvme_temp": { "warn": 70, "critical": 80 },
+  "ram":       { "warn": 85, "critical": 95 },
+  "swap":      { "warn": 50, "critical": 80 }
+}
+```
+
+Temperatures are in °C, the rest in percent (`gpu_power` of the card's power limit).
+
+"⚠ not responding" on the GPU row means `nvidia-smi` hung for 3 seconds or could not reach the card, as when it has
+dropped off the PCIe bus. A hung `nvidia-smi` may be impossible to kill, so no new one is started until it is gone.
+"driver mismatch" means the driver was updated since the last restart.
 
 ## Tests
 
