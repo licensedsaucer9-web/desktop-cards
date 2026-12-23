@@ -2,6 +2,7 @@ pragma Singleton
 import QtQuick
 import Quickshell
 import Quickshell.Io
+import "ThemeColors.js" as ThemeColors
 
 // The one place that knows the Omarchy theme and the shared measurements of every card.
 Singleton {
@@ -48,21 +49,8 @@ Singleton {
 
     function parseThemeToml(raw) {
         if (!raw) return
-        var map = {}
-        var lines = raw.split(/\r?\n/)
-        for (var i = 0; i < lines.length; i++) {
-            var m = lines[i].match(/^\s*([a-zA-Z0-9_]+)\s*=\s*"([^"]+)"/)
-            if (m) map[m[1]] = m[2]
-        }
-        if (map.darker_background || map.background) root.background = map.darker_background || map.background
-        if (map.foreground) root.foreground = map.foreground
-        if (map.accent || map.blue) root.accent = map.accent || map.blue
-        if (map.bright_blue || map.blue) root.blue = map.bright_blue || map.blue
-        if (map.cyan || map.accent) root.cyan = map.cyan || map.accent
-        if (map.green) root.green = map.green
-        if (map.yellow) root.yellow = map.yellow
-        if (map.orange) root.orange = map.orange
-        if (map.red) root.red = map.red
+        var palette = ThemeColors.resolve(raw)
+        for (var name in palette) root[name] = palette[name]
     }
 
     FileView {

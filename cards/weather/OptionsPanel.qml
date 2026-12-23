@@ -24,6 +24,7 @@ PanelWindow {
     property var results: []
     property bool searching: false
     property string searched: ""
+    property string searchError: ""
     property string saveError: ""
 
     // Never assign `open`: shell.qml binds it to root.optionsOpen, and assigning would break that
@@ -121,13 +122,17 @@ PanelWindow {
         property string query: ""
         command: ["bash", "-c", panel.base + "--search-place " + panel.quote(finder.query)]
         running: false
+        stderr: StdioCollector { id: finderError }
         stdout: StdioCollector {
             onStreamFinished: {
                 panel.searching = false
                 try {
-                    panel.results = JSON.parse(this.text).results || []
+                    var found = JSON.parse(this.text)
+                    panel.results = found.results || []
+                    panel.searchError = found.error || ""
                 } catch (e) {
                     panel.results = []
+                    panel.searchError = finderError.text.trim() || "the search failed"
                 }
             }
         }
@@ -184,7 +189,7 @@ PanelWindow {
                          || (panel.ready && panel.options.error)
                 text: panel.saveError !== "" ? panel.saveError
                       : (!panel.ready && src.error !== "" ? src.error
-                         : (panel.options.error || ""))
+                         : (panel.ready && panel.options.error || ""))
                 color: Theme.red
                 font.pixelSize: Theme.fontMeta
                 elide: Text.ElideRight
@@ -244,6 +249,7 @@ PanelWindow {
                 // Automatic is offered next to the curated places, never as the default: choosing
                 // it asks the IP geolocation service once every few hours.
                 Rectangle {
+                    id: autoChip
                     readonly property bool chosen: panel.ready && panel.options.auto.selected
                     implicitWidth: autoText.implicitWidth + 2 * 8
                     implicitHeight: autoText.implicitHeight + 2 * 4
@@ -258,7 +264,7 @@ PanelWindow {
                         anchors.centerIn: parent
                         text: panel.ready && panel.options.auto.name
                               ? "Automatic (" + panel.options.auto.name + ")" : "Automatic"
-                        color: chosen ? Theme.accent : Theme.fg(0.80)
+                        color: autoChip.chosen ? Theme.accent : Theme.fg(0.80)
                         font.pixelSize: Theme.fontBody
                     }
                     MouseArea {
@@ -344,7 +350,8 @@ PanelWindow {
             Text {
                 Layout.fillWidth: true
                 visible: panel.results.length === 0 && panel.searched !== "" && !panel.searching
-                text: "no place called “" + panel.searched + "”"
+                text: panel.searchError !== "" ? "search failed: " + panel.searchError
+                                                  : "no place called “" + panel.searched + "”"
                 color: Theme.red
                 font.pixelSize: Theme.fontMeta
             }

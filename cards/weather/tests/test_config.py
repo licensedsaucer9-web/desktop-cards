@@ -154,6 +154,21 @@ class Options(unittest.TestCase):
         self.assertEqual(options["place"]["key"], config.AUTO)
         self.assertEqual(options["manual"], "trondheim")
 
+    def test_saving_never_replaces_a_file_that_could_not_be_read(self):
+        broken = '{"places": {"rome": {"name": "Rome", "latitude": 41.9, "longitude": 12.5}},}'
+        self.write_config(broken)
+        with self.assertRaises(config.ConfigError):
+            config.save({"service": "met"})
+        self.assertEqual(config.config_path().read_text(), broken)
+
+    def test_an_exact_key_beats_the_first_word_of_another_place(self):
+        spot = {"region": "", "timezone": "UTC"}
+        self.write_config(json.dumps({"places": {
+            "santiago-de-compostela": {"name": "Santiago de Compostela", "latitude": 42.9, "longitude": -8.5, **spot},
+            "santiago": {"name": "Santiago", "latitude": -33.5, "longitude": -70.6, **spot}}}))
+        self.assertEqual(config.curated_place("santiago")["latitude"], -33.5)
+        self.assertEqual(config.curated_place("Santiago de Compostela")["latitude"], 42.9)
+
 
 if __name__ == "__main__":
     unittest.main()

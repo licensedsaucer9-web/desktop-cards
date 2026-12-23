@@ -82,6 +82,13 @@ def annotate_age(item: ProviderUsage, now: datetime | None = None) -> None:
         item.as_of = f"as of {when}"
 
 
+def _newer(prev: ProviderUsage | None, res: ProviderUsage) -> bool:
+    if prev is None or prev.error:
+        return False
+    before, after = age_seconds(prev), age_seconds(res)
+    return before is not None and after is not None and before < after
+
+
 def fetch_all(
     selected: list[str] | None = None,
     force: bool = False,
@@ -130,7 +137,10 @@ def fetch_all(
                     failures[name] = {"at": _now().isoformat(), "result": res.to_dict()}
                 else:
                     failures.pop(name, None)
-                results[name] = _with_fallback(res, cached.get(name))
+                prev = cached.get(name)
+                if offline and not res.error and _newer(prev, res):
+                    res = prev  # the newest session log can be older than the last API answer
+                results[name] = _with_fallback(res, prev)
         if not offline:
             save_failures(failures)
 

@@ -117,6 +117,8 @@ def _read(git_args: list[str], main_worktree: Path | None) -> dict:
         changed = dirty_paths(out)
         if changed:
             info["dirty_mtime"] = max(info["dirty_mtime"] or 0.0, _newest(path, changed))
+    # Merging a second clone adds to the fields above; this keeps what belongs to this one.
+    info["clones"] = [{"git": git_args, "branches": dict(info["branches"]), "tracking": info["tracking"]}]
     return info
 
 
@@ -148,6 +150,7 @@ def scan(owner: str, src: Path, extra_git_dirs: list[Path] | None = None) -> dic
             found[name] = info
             return
         other = found[name]  # a second clone of the same repository
+        other["clones"] += info["clones"]
         other["paths"] += info["paths"]
         for branch, sha in info["branches"].items():
             other["branches"].setdefault(branch, sha)
@@ -172,7 +175,12 @@ def scan(owner: str, src: Path, extra_git_dirs: list[Path] | None = None) -> dic
 
 
 def sync_state(info: dict, default: str, remote_sha: str) -> str:
-    """"", "ahead", "behind" or "diverged": the local default branch against GitHub's."""
+    """"", "behind", "ahead" or "diverged": the local default branch against GitHub's, the worst of all clones."""
+    states = [_clone_state(clone, default, remote_sha) for clone in info["clones"]]
+    return max(states, key=("", "behind", "ahead", "diverged").index)
+
+
+def _clone_state(info: dict, default: str, remote_sha: str) -> str:
     mine = info["branches"].get(default)
     if not mine or not remote_sha or mine == remote_sha:
         return ""

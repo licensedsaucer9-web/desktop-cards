@@ -222,6 +222,13 @@ class FetchAllTests(IsolatedCache):
             self.assertEqual((item.stale, item.windows[0].used_pct), (True, 50))
         self.assertEqual(self.calls, ["codex"])
 
+    def test_an_offline_reading_never_replaces_a_newer_snapshot(self) -> None:
+        cache.save_cache({"codex": good("codex", seconds_ago=120, used=90)})
+        self.outcome["codex"] = good("codex", seconds_ago=3 * 86400, used=5)
+        [item] = providers.fetch_all(["codex"], offline=True)
+        self.assertEqual(item.windows[0].used_pct, 90)
+        self.assertEqual(cache.load_cache()["codex"].windows[0].used_pct, 90)
+
     def test_unknown_names_are_ignored_and_order_follows_the_request(self) -> None:
         self.outcome.update(claude=good("claude"), codex=good("codex"))
         items = providers.fetch_all(["codex", "nope", "claude"])

@@ -142,6 +142,8 @@ def manual_place(options: dict[str, Any] | None = None) -> str:
 def save(options: dict[str, Any]) -> dict[str, Any]:
     """Write the options, returning what was actually stored. Raises ConfigError when it cannot."""
     merged = {key: value for key, value in load().items()}
+    if load_error():  # saving would replace every place in it with the defaults
+        raise ConfigError(f"not saved, fix the file first: {load_error()}")
     for key, value in options.items():
         if value or key == "places":
             merged[key] = value
@@ -181,10 +183,12 @@ def all_places() -> list[dict[str, Any]]:
 def curated_place(reference: str) -> dict[str, Any] | None:
     """A place we already know, matched by key or by name (case-insensitive)."""
     wanted = reference.strip().casefold()
-    for entry in all_places():
-        names = (entry["key"].casefold(), entry["name"].casefold(), entry["name"].split()[0].casefold())
-        if wanted in names:
-            return entry
+    places = all_places()
+    # The best match over every place wins: "Santiago" is not Santiago de Compostela if both are saved.
+    for name_of in (lambda e: e["key"], lambda e: e["name"], lambda e: e["name"].split()[0]):
+        for entry in places:
+            if name_of(entry).casefold() == wanted:
+                return entry
     return None
 
 

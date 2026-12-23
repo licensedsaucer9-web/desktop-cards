@@ -143,6 +143,14 @@ class Sync(Base):
         git(self.repo, "update-ref", "refs/remotes/origin/main", "HEAD")
         self.assertEqual(self.sync(self.first), "")
 
+    def test_unpushed_commits_in_a_second_clone_are_reported(self):
+        second = self.src / "beta"
+        git(self.src, "clone", "-q", str(self.repo), str(second))
+        git(second, "remote", "set-url", "origin", "https://github.com/someone/alpha.git")
+        (second / "file").write_text("more\n")
+        git(second, "commit", "-qam", "only here")
+        self.assertEqual(self.sync(self.first), "ahead")
+
     def test_without_the_local_default_branch_there_is_nothing_to_compare(self):
         self.assertEqual(local.sync_state(self.scan()["alpha"], "trunk", self.first), "")
 
